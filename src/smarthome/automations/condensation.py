@@ -319,7 +319,33 @@ class CondensationPreventionAutomation(Automation):
                 logs.append(log_entry)
                 continue
 
-            # 5. Target setpoint adjustment (with deadband)
+            # 5. Sensor-driven Auto Power ON (before target update so unit accepts DP writes)
+            on_off = dehum_dev.get_trait(OnOffTrait)
+            turned_on_this_cycle = False
+            turn_on_threshold = safe_target_rh + self.turn_on_offset_rh
+            turn_off_threshold = safe_target_rh - self.turn_off_offset_rh
+            last_change = self._last_power_change.get(dehum_dev.id, 0.0)
+            elapsed = now_ts - last_change
+            cooldown_ready = elapsed >= self.min_cycle_seconds
+
+            if self.auto_power and on_off and not on_off.is_on and indoor_rh >= turn_on_threshold:
+                if cooldown_ready:
+                    if on_off.turn_on():
+                        turned_on_this_cycle = True
+                        self._last_power_change[dehum_dev.id] = now_ts
+                        if self.on_power_change:
+                            self.on_power_change(dehum_dev.id, now_ts)
+                        log_entry += (
+                            f" [ACTION: Auto Turned ON (RH {indoor_rh:.0f}% >= "
+                            f"{turn_on_threshold:.1f}%)]"
+                        )
+                    else:
+                        log_entry += f" [ERROR: Failed to turn ON {dehum_dev.name}]"
+                else:
+                    cooldown_rem = int(self.min_cycle_seconds - elapsed)
+                    log_entry += f" [turn-on pending: cooldown {cooldown_rem}s]"
+
+            # 6. Target setpoint adjustment (with deadband)
             mode_trait = dehum_dev.get_trait(ModeControlTrait)
             within_deadband = (
                 current_target is not None and abs(raw_safe_rh - current_target) < self.rh_deadband
@@ -337,47 +363,28 @@ class CondensationPreventionAutomation(Automation):
             else:
                 log_entry += " [no change]"
 
-            # 6. Sensor-driven Auto Power Control
-            on_off = dehum_dev.get_trait(OnOffTrait)
-            if self.auto_power and on_off:
-                turn_on_threshold = safe_target_rh + self.turn_on_offset_rh
-                turn_off_threshold = safe_target_rh - self.turn_off_offset_rh
-
-                last_change = self._last_power_change.get(dehum_dev.id, 0.0)
-                elapsed = now_ts - last_change
-                cooldown_ready = elapsed >= self.min_cycle_seconds
-
-                if not on_off.is_on and indoor_rh >= turn_on_threshold:
-                    if cooldown_ready:
-                        if on_off.turn_on():
-                            self._last_power_change[dehum_dev.id] = now_ts
-                            if self.on_power_change:
-                                self.on_power_change(dehum_dev.id, now_ts)
-                            log_entry += (
-                                f" [ACTION: Auto Turned ON (RH {indoor_rh:.0f}% >= "
-                                f"{turn_on_threshold:.1f}%)]"
-                            )
-                        else:
-                            log_entry += f" [ERROR: Failed to turn ON {dehum_dev.name}]"
+            # 7. Sensor-driven Auto Power OFF (after target update)
+            if (
+                self.auto_power
+                and on_off
+                and not turned_on_this_cycle
+                and on_off.is_on
+                and indoor_rh <= turn_off_threshold
+            ):
+                if cooldown_ready:
+                    if on_off.turn_off():
+                        self._last_power_change[dehum_dev.id] = now_ts
+                        if self.on_power_change:
+                            self.on_power_change(dehum_dev.id, now_ts)
+                        log_entry += (
+                            f" [ACTION: Auto Turned OFF (RH {indoor_rh:.0f}% <= "
+                            f"{turn_off_threshold:.1f}%)]"
+                        )
                     else:
-                        cooldown_rem = int(self.min_cycle_seconds - elapsed)
-                        log_entry += f" [turn-on pending: cooldown {cooldown_rem}s]"
-
-                elif on_off.is_on and indoor_rh <= turn_off_threshold:
-                    if cooldown_ready:
-                        if on_off.turn_off():
-                            self._last_power_change[dehum_dev.id] = now_ts
-                            if self.on_power_change:
-                                self.on_power_change(dehum_dev.id, now_ts)
-                            log_entry += (
-                                f" [ACTION: Auto Turned OFF (RH {indoor_rh:.0f}% <= "
-                                f"{turn_off_threshold:.1f}%)]"
-                            )
-                        else:
-                            log_entry += f" [ERROR: Failed to turn OFF {dehum_dev.name}]"
-                    else:
-                        cooldown_rem = int(self.min_cycle_seconds - elapsed)
-                        log_entry += f" [turn-off pending: cooldown {cooldown_rem}s]"
+                        log_entry += f" [ERROR: Failed to turn OFF {dehum_dev.name}]"
+                else:
+                    cooldown_rem = int(self.min_cycle_seconds - elapsed)
+                    log_entry += f" [turn-off pending: cooldown {cooldown_rem}s]"
 
             if indoor_rh > raw_safe_rh:
                 log_entry += " [CONDENSATION RISK ACTIVE]"

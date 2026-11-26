@@ -81,6 +81,26 @@ class QuietScheduleAutomation(Automation):
 
         return False, None
 
+    def target_mode_for(self, now: datetime | None = None) -> tuple[str, str]:
+        """Determine (target_mode, profile_label) for the given timestamp."""
+        dt = now or datetime.now()
+        weekday = WEEKDAY_NAMES[dt.weekday()]
+        effective_night_day = self._effective_weekday(self.start_time, self.end_time, dt)
+
+        if weekday in self.all_day_sleep_days:
+            is_night = True
+            profile_label = "All-Day Sleep"
+        elif effective_night_day in self.night_days and self._is_in_window(
+            self.start_time, self.end_time, dt.time()
+        ):
+            is_night = True
+            profile_label = "Night"
+        else:
+            is_night = False
+            profile_label = "Day"
+
+        return (self.night_mode if is_night else self.day_mode), profile_label
+
     def evaluate(
         self, registry: DeviceRegistry, event_bus: EventBus, current_dt: datetime | None = None
     ) -> list[str]:
@@ -88,8 +108,6 @@ class QuietScheduleAutomation(Automation):
             return ["Quiet hours automation is disabled."]
 
         now = current_dt or datetime.now()
-        weekday = WEEKDAY_NAMES[now.weekday()]
-        effective_night_day = self._effective_weekday(self.start_time, self.end_time, now)
         logs: list[str] = []
 
         # 1. Enforce active exclusion windows on OnOff devices
@@ -123,19 +141,7 @@ class QuietScheduleAutomation(Automation):
                         )
 
         # 2. Determine target operational mode
-        if weekday in self.all_day_sleep_days:
-            is_night = True
-            profile_label = "All-Day Sleep"
-        elif effective_night_day in self.night_days and self._is_in_window(
-            self.start_time, self.end_time, now.time()
-        ):
-            is_night = True
-            profile_label = "Night"
-        else:
-            is_night = False
-            profile_label = "Day"
-
-        target_mode = self.night_mode if is_night else self.day_mode
+        target_mode, profile_label = self.target_mode_for(now)
 
         # 3. Synchronize operational mode
         mode_devices = registry.find_devices_with_trait(ModeControlTrait)

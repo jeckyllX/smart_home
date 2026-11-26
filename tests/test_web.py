@@ -288,3 +288,148 @@ def test_web_server_endpoints(tmp_path: Path):
     finally:
         server.stop()
         app.history_store.close()
+
+
+def _check_balanced_delimiters(source: str, *, allow_regex: bool = False) -> None:
+    """Verify balanced {}, (), [] after skipping comments and quoted/template strings."""
+    pairs = {"{": "}", "(": ")", "[": "]"}
+    closing = set(pairs.values())
+    stack: list[str] = []
+    template_expr_depths: list[int] = []
+    i = 0
+    n = len(source)
+    prev_non_ws = ""
+
+    def scan_template_literal(start: int) -> int:
+        nonlocal prev_non_ws
+        pos = start
+        while pos < n:
+            cur = source[pos]
+            if cur == "\\":
+                pos += 2
+                continue
+            if cur == "$" and pos + 1 < n and source[pos + 1] == "{":
+                template_expr_depths.append(len(stack))
+                stack.append("{")
+                prev_non_ws = "{"
+                return pos + 2
+            if cur == "`":
+                prev_non_ws = "`"
+                return pos + 1
+            pos += 1
+        raise AssertionError("Unterminated template literal")
+
+    while i < n:
+        ch = source[i]
+        nxt = source[i + 1] if i + 1 < n else ""
+
+        if ch == "/" and nxt == "*":
+            end = source.find("*/", i + 2)
+            assert end != -1, "Unterminated block comment"
+            i = end + 2
+            continue
+        if allow_regex and ch == "/" and nxt == "/":
+            end = source.find("\n", i + 2)
+            i = n if end == -1 else end + 1
+            continue
+        if ch in ('"', "'"):
+            quote = ch
+            i += 1
+            while i < n:
+                cur = source[i]
+                if cur == "\\":
+                    i += 2
+                    continue
+                if cur == quote:
+                    prev_non_ws = quote
+                    i += 1
+                    break
+                i += 1
+            else:
+                raise AssertionError(f"Unterminated string literal starting with {quote}")
+            continue
+        if allow_regex and ch == "`":
+            i = scan_template_literal(i + 1)
+            continue
+        if (
+            allow_regex
+            and ch == "/"
+            and prev_non_ws in ("", "(", "[", "{", ",", "=", ":", "!", "?")
+        ):
+            i += 1
+            in_class = False
+            while i < n:
+                cur = source[i]
+                if cur == "\\":
+                    i += 2
+                    continue
+                if cur == "[":
+                    in_class = True
+                elif cur == "]":
+                    in_class = False
+                elif cur == "/" and not in_class:
+                    prev_non_ws = "/"
+                    i += 1
+                    break
+                i += 1
+            continue
+
+        if ch in pairs:
+            stack.append(ch)
+        elif ch in closing:
+            assert stack and pairs[stack[-1]] == ch, f"Unbalanced delimiter {ch!r} at index {i}"
+            stack.pop()
+            if ch == "}" and template_expr_depths and len(stack) == template_expr_depths[-1]:
+                template_expr_depths.pop()
+                i = scan_template_literal(i + 1)
+                continue
+        if not ch.isspace():
+            prev_non_ws = ch
+        i += 1
+
+    assert not stack, f"Unclosed delimiters remaining: {stack}"
+
+
+def test_static_frontend_dom_ids_and_api_contract():
+    import re
+    import shutil
+    import subprocess
+
+    static_dir = Path(__file__).resolve().parents[1] / "src" / "smarthome" / "web" / "static"
+    index_html = (static_dir / "index.html").read_text(encoding="utf-8")
+    styles_css = (static_dir / "styles.css").read_text(encoding="utf-8")
+    app_js = (static_dir / "app.js").read_text(encoding="utf-8")
+
+    html_ids = set(re.findall(r'id=["\']([A-Za-z0-9_-]+)["\']', index_html))
+    js_ids = set(
+        re.findall(r'document\.getElementById\(\s*["\']([A-Za-z0-9_-]+)["\']\s*\)', app_js)
+    )
+    js_ids.update({"night-days", "all-day-sleep-days"})
+    missing_ids = sorted(js_ids - html_ids)
+    assert not missing_ids, f"IDs referenced in app.js missing from index.html: {missing_ids}"
+
+    label_targets = set(re.findall(r'<label\s+for=["\']([A-Za-z0-9_-]+)["\']', index_html))
+    dangling_labels = sorted(label_targets - html_ids)
+    assert not dangling_labels, (
+        f"<label for=...> targets missing from index.html: {dangling_labels}"
+    )
+
+    api_paths = re.findall(r'["\'`](/api/[A-Za-z0-9_/${}-]*)', app_js)
+    allowed_prefixes = (
+        "/api/state",
+        "/api/history",
+        "/api/config",
+        "/api/evaluate",
+        "/api/devices/",
+    )
+    assert api_paths, "Expected /api/... calls in app.js"
+    for api_path in api_paths:
+        assert api_path.startswith(allowed_prefixes), f"Unexpected API path in app.js: {api_path}"
+
+    _check_balanced_delimiters(styles_css, allow_regex=False)
+    _check_balanced_delimiters(app_js, allow_regex=True)
+
+    node_bin = shutil.which("node")
+    if node_bin:
+        proc = subprocess.run([node_bin, "--check", str(static_dir / "app.js")], check=False)
+        assert proc.returncode == 0

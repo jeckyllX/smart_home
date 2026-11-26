@@ -767,3 +767,128 @@ def test_condensation_risk_logged_during_hold_and_exclusion_and_null_status():
     active_auto.evaluate(registry, event_bus)
     assert len(power_events) == 1
     assert power_events[0][0] == "bed_dehum"
+
+
+def test_schedule_and_exclusion_lifecycle_updates_target_at_boundaries():
+    from datetime import datetime
+
+    from smarthome.app import SmartHomeApplication
+    from smarthome.automations.schedule import QuietScheduleAutomation
+    from smarthome.config.schema import SmartHomeConfig
+
+    class _TracingDehumidifier(VirtualDehumidifier):
+        def __init__(self, *args, **kwargs):
+            super().__init__(*args, **kwargs)
+            self.call_order: list[str] = []
+
+        def turn_on(self) -> bool:
+            self.call_order.append("turn_on")
+            return super().turn_on()
+
+        def set_target_humidity(self, target_percent: int) -> bool:
+            self.call_order.append(f"set_target:{target_percent}")
+            return super().set_target_humidity(target_percent)
+
+        def set_mode(self, mode: str) -> bool:
+            self.call_order.append(f"set_mode:{mode}")
+            return super().set_mode(mode)
+
+    cfg = SmartHomeConfig.from_dict(
+        {
+            "location": {"latitude": 0.0, "longitude": 0.0, "city": "Test City"},
+            "condensation": {
+                "enabled": True,
+                "glazing": "double",
+                "safety_margin_c": 3.5,
+                "rh_deadband": 2,
+                "lookahead_hours": 0,
+                "auto_power": True,
+                "turn_on_offset_rh": 1.0,
+                "turn_off_offset_rh": 2.0,
+                "min_target_rh": 45,
+                "max_target_rh": 60,
+                "min_cycle_seconds": 600,
+            },
+            "quiet_schedule": {
+                "enabled": True,
+                "start_time": "23:00",
+                "end_time": "08:00",
+                "night_mode": "sleep",
+                "day_mode": "manual",
+                "rooms": ["bedroom"],
+                "exclusion_windows": [
+                    {
+                        "label": "Daytime",
+                        "start_time": "08:00",
+                        "end_time": "23:00",
+                        "days": ["mon", "tue", "wed", "thu", "fri", "sat", "sun"],
+                        "rooms": ["bedroom"],
+                        "enabled": True,
+                    }
+                ],
+            },
+        }
+    )
+
+    app = SmartHomeApplication(cfg, refresh_on_init=False)
+    try:
+        outdoor = VirtualClimateSensor(
+            device_id="weather_outdoor",
+            name="Outdoor",
+            room="outdoor",
+            initial_temp=-2.0,
+            initial_rh=80.0,
+        )
+        indoor = VirtualClimateSensor(
+            device_id="bed_sensor",
+            name="Bedroom Sensor",
+            room="bedroom",
+            initial_temp=18.5,
+            initial_rh=62.0,
+        )
+        dehum = _TracingDehumidifier(
+            device_id="bed_dehum",
+            name="Bedroom Dehum",
+            room="bedroom",
+        )
+        dehum.turn_off()
+        dehum.set_mode("manual")
+        dehum.set_target_humidity(60)
+        dehum.set_target_calls = 0
+        dehum.call_order.clear()
+
+        app.registry.register(outdoor)
+        app.registry.register(indoor)
+        app.registry.register(dehum)
+
+        # 1. During 08:00-23:00 exclusion: no power or target writes occur
+        app.evaluate_cycle(current_dt=datetime(2026, 11, 26, 14, 0, 0))
+        assert dehum.is_on is False
+        assert dehum.target_humidity_percent == 60
+        assert dehum.set_target_calls == 0
+        assert dehum.call_order == []
+
+        # 2. At 23:00 (exclusion ends, sleep begins): turns ON -> sets target 55% -> enters sleep
+        app.evaluate_cycle(current_dt=datetime(2026, 11, 26, 23, 0, 0))
+        assert dehum.is_on is True
+        assert dehum.target_humidity_percent == 55
+        assert dehum.current_mode == "sleep"
+        assert dehum.call_order == ["turn_on", "set_target:55", "set_mode:sleep"]
+
+        # 3. At 02:00 with colder outdoor (-10.0°C -> 50%): target stays locked in sleep mode
+        outdoor.set_environment(temp_c=-10.0, rh_pct=80.0)
+        dehum.call_order.clear()
+        logs_0200 = app.evaluate_cycle(current_dt=datetime(2026, 11, 27, 2, 0, 0))
+        assert dehum.target_humidity_percent == 55
+        assert any("[target locked in sleep mode]" in line for line in logs_0200)
+        assert dehum.call_order == []
+
+        # 4. At 08:00 (if exclusion not blocking): exits sleep -> updates target to 50% in one cycle
+        sched_auto = next(a for a in app.automations if isinstance(a, QuietScheduleAutomation))
+        sched_auto.exclusion_windows[0].enabled = False
+        app.evaluate_cycle(current_dt=datetime(2026, 11, 27, 8, 0, 0))
+        assert dehum.current_mode == "manual"
+        assert dehum.target_humidity_percent == 50
+        assert dehum.call_order == ["set_mode:manual", "set_target:50"]
+    finally:
+        app.stop()

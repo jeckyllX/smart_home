@@ -9,6 +9,7 @@ import logging
 import signal
 import threading
 import time
+from datetime import datetime
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
@@ -259,7 +260,7 @@ class SmartHomeApplication:
                 alert_auto._active_alerts = prev_active_alerts
                 self.automations.append(alert_auto)
 
-    def evaluate_cycle(self) -> list[str]:
+    def evaluate_cycle(self, current_dt: datetime | None = None) -> list[str]:
         """
         Poll telemetry and run automations without holding the global state lock
         across network/hardware I/O, then update state and record room history.
@@ -276,20 +277,52 @@ class SmartHomeApplication:
                 except Exception as e:
                     logger.warning("Error refreshing device %s: %s", dev.name, e)
 
-            # 2. Evaluate automations outside self._lock (Tuya TCP + webhooks run here)
-            results: list[str] = []
-            cond_auto: CondensationPreventionAutomation | None = None
+            cycle_dt = current_dt or datetime.now()
+            now_ts = cycle_dt.timestamp()
+
+            # 2. Order condensation vs. schedule dynamically using a single shared timestamp.
+            # When entering sleep mode, run CondensationPreventionAutomation first so DP 2
+            # updates while the unit is still unlocked in manual mode. When exiting sleep
+            # (e.g. to manual), run QuietScheduleAutomation first so DP 2 unlocks immediately.
+            schedule_auto = next(
+                (a for a in automations if isinstance(a, QuietScheduleAutomation)), None
+            )
+            cond_auto = next(
+                (a for a in automations if isinstance(a, CondensationPreventionAutomation)), None
+            )
+            ordered_automations: list[Automation] = []
+            if (
+                schedule_auto is not None
+                and cond_auto is not None
+                and schedule_auto.enabled
+                and schedule_auto.target_mode_for(cycle_dt)[0] == "sleep"
+            ):
+                ordered_automations.extend([cond_auto, schedule_auto])
+            else:
+                if schedule_auto is not None:
+                    ordered_automations.append(schedule_auto)
+                if cond_auto is not None:
+                    ordered_automations.append(cond_auto)
             for auto in automations:
-                if isinstance(auto, CondensationPreventionAutomation):
-                    cond_auto = auto
+                if auto is not schedule_auto and auto is not cond_auto:
+                    ordered_automations.append(auto)
+
+            # Evaluate automations outside self._lock (Tuya TCP + webhooks run here)
+            results: list[str] = []
+            for auto in ordered_automations:
                 try:
-                    logs = auto.evaluate(self.registry, self.event_bus)
+                    if isinstance(
+                        auto, (QuietScheduleAutomation, CondensationPreventionAutomation)
+                    ):
+                        logs = auto.evaluate(self.registry, self.event_bus, current_dt=cycle_dt)
+                    elif isinstance(auto, HealthAlertAutomation):
+                        logs = auto.evaluate(self.registry, self.event_bus, now_ts=now_ts)
+                    else:
+                        logs = auto.evaluate(self.registry, self.event_bus)
                     results.extend(logs)
                 except Exception as e:
                     logger.error("Error evaluating %s: %s", auto.name, e, exc_info=True)
                     results.append(f"ERROR: {auto.name} failed: {e}")
-
-            now_ts = time.time()
 
             # 3. Update dashboard logs and record historical room psychrometric snapshot
             with self._lock:
@@ -320,7 +353,9 @@ class SmartHomeApplication:
                                 ),
                                 None,
                             )
-                            r_status = cond_auto.compute_room_status(self.registry, room, dehum)
+                            r_status = cond_auto.compute_room_status(
+                                self.registry, room, dehum, current_dt=cycle_dt
+                            )
                             on_off = dehum.get_trait(OnOffTrait) if dehum else None
                             is_on = on_off.is_on if on_off else None
                             flags = dehum.get_trait(StatusFlagsTrait) if dehum else None

@@ -115,7 +115,7 @@ Each driver targets one device model and maps its protocol to those traits.
   `all_day_sleep_days`, and back to `day_mode` (default `manual`) outside it
   (filtered by `night_days`). Also evaluates `exclusion_windows` that block power
   during configured hours/days.
-- `AlertAutomation` (`alerts.py`) — checks registered devices for offline state,
+- `HealthAlertAutomation` (`alerts.py`) — checks registered devices for offline state,
   `tankfull` flags, and low battery (`low_battery_threshold_percent`), logging
   alerts and optionally sending cooldown-throttled JSON POSTs to `webhook_url`.
 
@@ -128,7 +128,8 @@ older than `history_retention_days`.
 ### `src/smarthome/web/`
 - `server.py` — HTTP API and background web server (`web.host`, `web.port`,
   default `8765`) started alongside `daemon` or standalone via `web`. Exposes
-  `/api/status`, `/api/history`, `/api/config`, and `/api/control`.
+  `GET /api/state`, `GET /api/history`, `GET /api/config`, `PUT /api/config`,
+  `POST /api/evaluate`, and `POST /api/devices/<id>/command`.
 - `ui.py` & `static/` (`index.html`, `styles.css`, `app.js`) — single-page
   dashboard showing outdoor summary strip, live room/device cards, condensation
   safety badges, interactive 6h–7d SVG climate charts (`ON` in blue, `Defrost`
