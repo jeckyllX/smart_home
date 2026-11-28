@@ -31,6 +31,26 @@ class OpenMeteoWeatherDevice(ClimateSensorDevice, TemperatureForecastTrait, Stat
     """
 
     ENDPOINT = "https://api.open-meteo.com/v1/forecast"
+    BIAS_DECAY_HOURS = 6
+
+    @classmethod
+    def _anchor_forecast_to_observation(
+        cls,
+        hourly_temps: tuple[float, ...],
+        obs_temp: float | None,
+        model_current_temp: float | None,
+    ) -> tuple[float, ...]:
+        """Shift near-term forecast hours by the live METAR-vs-model offset, decaying to 0."""
+        if not hourly_temps or obs_temp is None or model_current_temp is None:
+            return hourly_temps
+        bias = obs_temp - model_current_temp
+        if bias == 0.0:
+            return hourly_temps
+        anchored: list[float] = []
+        for idx, temp in enumerate(hourly_temps):
+            weight = max(0.0, 1.0 - (idx / cls.BIAS_DECAY_HOURS))
+            anchored.append(round(temp + (bias * weight), 1))
+        return tuple(anchored)
 
     def __init__(
         self,
@@ -104,7 +124,10 @@ class OpenMeteoWeatherDevice(ClimateSensorDevice, TemperatureForecastTrait, Stat
         with self._lock:
             if not self._hourly_temps_c:
                 return None
-            return min(self._hourly_temps_c[:hours])
+            forecast_min = min(self._hourly_temps_c[:hours])
+            if self._temp_c is not None:
+                return min(self._temp_c, forecast_min)
+            return forecast_min
 
     def update_location(self, latitude: float, longitude: float, name: str) -> bool:
         """Atomically update coordinates and display name; return True if location changed."""
@@ -227,6 +250,7 @@ class OpenMeteoWeatherDevice(ClimateSensorDevice, TemperatureForecastTrait, Stat
             temp_c = obs_temp
             rh_pct = obs_rh if obs_rh is not None else om_rh
             source = obs_source or "Physical (METAR)"
+            hourly_temps = self._anchor_forecast_to_observation(hourly_temps, obs_temp, om_temp)
         elif om_temp is not None:
             temp_c = om_temp
             rh_pct = om_rh
