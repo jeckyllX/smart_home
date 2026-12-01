@@ -15,6 +15,23 @@ const TIMEFRAME_LABELS = {
     168: "7d",
 };
 
+const SVG_SUN_ICON = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>';
+const SVG_MOON_ICON = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>';
+
+const CHART_W = 520;
+const CHART_H = 204;
+const CHART_PAD_LEFT = 36;
+const CHART_PAD_RIGHT = 10;
+const CHART_PLOT_W = CHART_W - CHART_PAD_LEFT - CHART_PAD_RIGHT;
+const T1_TOP = 16;
+const T1_HEIGHT = 62;
+const T1_BOTTOM = 78;
+const T2_TOP = 98;
+const T2_HEIGHT = 82;
+const T2_BOTTOM = 180;
+
+const RESTING_INSPECT_HTML = '<span class="inspect-hint">Hover chart to inspect</span>';
+
 let currentConfig = null;
 let currentState = null;
 let roomHistory = {};
@@ -43,6 +60,12 @@ function formatRoomName(room) {
         .join(" ");
 }
 
+function formatModeLabel(mode) {
+    if (!mode) return "";
+    const s = String(mode);
+    return s.charAt(0).toUpperCase() + s.slice(1);
+}
+
 function formatDuration(seconds) {
     const total = Math.max(0, Math.round(seconds));
     const mins = Math.floor(total / 60);
@@ -54,12 +77,55 @@ function formatDuration(seconds) {
 
 function formatAxisTime(tsSeconds) {
     const d = new Date(tsSeconds * 1000);
-    const timeStr = d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+    const timeStr = d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", hour12: false });
     if (selectedHistoryHours > 24) {
         const dateStr = d.toLocaleDateString([], { month: "short", day: "numeric" });
         return `${dateStr} ${timeStr}`;
     }
     return timeStr;
+}
+
+function resolveInitialTheme() {
+    const qs = new URLSearchParams(window.location.search);
+    const paramTheme = qs.get("theme");
+    if (paramTheme === "light" || paramTheme === "dark") {
+        return paramTheme;
+    }
+    try {
+        const stored = window.localStorage.getItem("sh_theme");
+        if (stored === "light" || stored === "dark") {
+            return stored;
+        }
+    } catch (_) {
+        // Ignore localStorage access errors in restricted contexts.
+    }
+    if (window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches) {
+        return "dark";
+    }
+    return "light";
+}
+
+function applyTheme(theme, { persist = false } = {}) {
+    const resolved = theme === "dark" ? "dark" : "light";
+    document.documentElement.setAttribute("data-theme", resolved);
+    if (persist) {
+        try {
+            window.localStorage.setItem("sh_theme", resolved);
+        } catch (_) {
+            // Ignore localStorage write errors.
+        }
+    }
+    const btn = document.getElementById("btn-theme");
+    if (btn) {
+        const isDark = resolved === "dark";
+        btn.innerHTML = `${isDark ? SVG_SUN_ICON : SVG_MOON_ICON}<span>${isDark ? "Light" : "Dark"}</span>`;
+        btn.setAttribute("aria-label", isDark ? "Switch to light theme" : "Switch to dark theme");
+    }
+}
+
+function toggleTheme() {
+    const cur = document.documentElement.getAttribute("data-theme") === "dark" ? "dark" : "light";
+    applyTheme(cur === "dark" ? "light" : "dark", { persist: true });
 }
 
 function showToast(message, type = "info") {
@@ -108,7 +174,7 @@ function toggleAccordion(forceState) {
     const isOpen = typeof forceState === "boolean"
         ? (el.classList.toggle("open", forceState), forceState)
         : el.classList.toggle("open");
-    arrow.textContent = isOpen ? "▲" : "▼";
+    arrow.textContent = isOpen ? "Hide" : "Configure";
     if (header) header.setAttribute("aria-expanded", String(isOpen));
 }
 
@@ -152,12 +218,18 @@ function renderAlerts(alerts) {
         return;
     }
     container.style.display = "flex";
-    container.innerHTML = alerts.map(a => `
-        <div class="alert-banner ${a.severity === "critical" ? "alert-critical" : "alert-warning"}">
-            <span>${a.severity === "critical" ? "🚨" : "⚠️"} ${escapeHtml(a.message)}</span>
-            <span class="badge ${a.severity === "critical" ? "badge-danger" : "badge-warning"}">${escapeHtml(a.severity)}</span>
-        </div>
-    `).join("");
+    container.innerHTML = alerts.map(a => {
+        const isCrit = a.severity === "critical";
+        return `
+            <div class="alert-banner ${isCrit ? "alert-critical" : "alert-warning"}">
+                <span>${escapeHtml(a.message)}</span>
+                <span class="status-tag ${isCrit ? "tag-danger" : "tag-warning"}">
+                    <span class="status-dot ${isCrit ? "dot-danger" : "dot-warning"}"></span>
+                    ${escapeHtml(formatModeLabel(a.severity || "warning"))}
+                </span>
+            </div>
+        `;
+    }).join("");
 }
 
 function renderOutdoorStrip(state) {
@@ -180,14 +252,23 @@ function renderOutdoorStrip(state) {
     strip.style.display = "flex";
     strip.innerHTML = `
         <div class="outdoor-title">
-            <span>🌤️ ${escapeHtml(dev.name || "Outdoor Weather")}</span>
-            <span class="badge ${dev.is_online ? "badge-success" : "badge-danger"}">${dev.is_online ? "Online" : "Offline"}</span>
-            ${sourceFlag ? `<span class="badge badge-secondary">${escapeHtml(sourceFlag)}</span>` : ""}
+            <span class="status-dot ${dev.is_online ? "dot-success" : "dot-danger"}"></span>
+            <span class="outdoor-name">${escapeHtml(dev.name || "Outdoor Weather")}</span>
+            ${sourceFlag ? `<span class="outdoor-source">&middot; ${escapeHtml(sourceFlag)}</span>` : ""}
         </div>
         <div class="outdoor-metrics">
-            <div class="outdoor-metric"><span>Temp</span><strong>🌡️ ${tempStr}</strong></div>
-            <div class="outdoor-metric"><span>RH</span><strong>💧 ${rhStr}</strong></div>
-            <div class="outdoor-metric"><span>${lookahead}h Min</span><strong style="color: var(--primary);">❄️ ${minStr}</strong></div>
+            <div class="outdoor-metric">
+                <span class="outdoor-metric-label">Outdoor</span>
+                <strong class="outdoor-metric-value">${tempStr}</strong>
+            </div>
+            <div class="outdoor-metric">
+                <span class="outdoor-metric-label">Humidity</span>
+                <strong class="outdoor-metric-value">${rhStr}</strong>
+            </div>
+            <div class="outdoor-metric">
+                <span class="outdoor-metric-label">${lookahead}h Min</span>
+                <strong class="outdoor-metric-value metric-primary">${minStr}</strong>
+            </div>
         </div>
     `;
 }
@@ -216,12 +297,10 @@ function onChartHover(e, safeId) {
     const clientX = e.clientX ?? (e.touches && e.touches[0] ? e.touches[0].clientX : null);
     if (clientX == null) return;
 
-    const W = 380, PAD_LEFT = 32, PAD_RIGHT = 12, PLOT_W = W - PAD_LEFT - PAD_RIGHT;
-    const T1_BOTTOM = 68, T1_HEIGHT = 54, T2_BOTTOM = 154, T2_HEIGHT = 70;
     const relX = clientX - rect.left;
-    const svgX = (relX / rect.width) * W;
-    const clampedX = Math.max(PAD_LEFT, Math.min(W - PAD_RIGHT, svgX));
-    const ratio = (clampedX - PAD_LEFT) / PLOT_W;
+    const svgX = (relX / rect.width) * CHART_W;
+    const clampedX = Math.max(CHART_PAD_LEFT, Math.min(CHART_W - CHART_PAD_RIGHT, svgX));
+    const ratio = (clampedX - CHART_PAD_LEFT) / CHART_PLOT_W;
     const targetTs = meta.minTs + ratio * meta.spanTs;
 
     let idx = 0;
@@ -235,7 +314,7 @@ function onChartHover(e, safeId) {
     }
 
     const pt = meta.points[idx];
-    const snapX = PAD_LEFT + ((pt.timestamp - meta.minTs) / meta.spanTs) * PLOT_W;
+    const snapX = CHART_PAD_LEFT + ((pt.timestamp - meta.minTs) / meta.spanTs) * CHART_PLOT_W;
     const snapXStr = snapX.toFixed(1);
 
     const curLine = document.getElementById("cursor-line-" + safeId);
@@ -279,48 +358,70 @@ function onChartLeave(safeId) {
         if (el) el.setAttribute("visibility", "hidden");
     });
 
-    const meta = window.__roomCharts[safeId];
-    if (meta && meta.points && meta.points.length) {
-        updateInspectBar(safeId, meta.points[meta.points.length - 1], true);
+    const bar = document.getElementById("chart-inspect-" + safeId);
+    if (bar) {
+        bar.classList.remove("inspect-active");
+        bar.innerHTML = RESTING_INSPECT_HTML;
     }
 }
 
-function updateInspectBar(safeId, pt, isLatest) {
-    const bar = document.getElementById("chart-inspect-" + safeId);
-    if (!bar || !pt) return;
-    const timeStr = formatAxisTime(pt.timestamp);
-    const tag = isLatest ? `Latest (${timeStr})` : timeStr;
+function renderPointStateTag(pt) {
+    if (pt.is_defrost) {
+        return `<span class="status-tag tag-purple"><span class="status-dot dot-purple"></span>Defrost</span>`;
+    }
+    if (pt.is_on != null) {
+        return `<span class="status-tag ${pt.is_on ? "tag-primary" : ""}"><span class="status-dot ${pt.is_on ? "dot-primary" : "dot-muted"}"></span>${pt.is_on ? "Running" : "Standby"}</span>`;
+    }
+    return "";
+}
 
+function renderInspectContent(pt) {
+    const timeStr = formatAxisTime(pt.timestamp);
     const tStr = pt.indoor_temp_c != null ? `${pt.indoor_temp_c.toFixed(1)}°C` : "--";
     const rhStr = pt.indoor_rh_percent != null ? `${Math.round(pt.indoor_rh_percent)}%` : "--";
     const dpStr = pt.dew_point_c != null ? `${pt.dew_point_c.toFixed(1)}°C` : "--";
     const safeStr = pt.safe_dew_point_c != null ? `${pt.safe_dew_point_c.toFixed(1)}°C` : "--";
 
-    let html = `<span><strong>${tag}:</strong> 🌡️ <span style="color:#f43f5e;font-weight:700;">${tStr}</span> | 💧 <span style="color:#38bdf8;font-weight:700;">${rhStr} RH</span> | 💧 DewPt: <span style="color:#818cf8;font-weight:700;">${dpStr}</span> (Limit: <span style="color:#f59e0b;font-weight:700;">${safeStr}</span>)</span>`;
-    if (pt.is_defrost) {
-        html += `<span class="badge badge-purple">❄️ Defrost</span>`;
-    } else if (pt.is_on != null) {
-        html += `<span class="badge ${pt.is_on ? "badge-primary" : "badge-secondary"}">${pt.is_on ? "⚡ ON" : "⚪ OFF"}</span>`;
-    }
-    bar.innerHTML = html;
+    return `
+        <span class="inspect-metrics">
+            <strong>${timeStr}</strong>
+            <span class="inspect-sep">&middot;</span>
+            <span class="val-temp">${tStr}</span>
+            <span class="inspect-sep">&middot;</span>
+            <span class="val-rh">${rhStr} RH</span>
+            <span class="inspect-sep">&middot;</span>
+            <span>Dew <span class="val-dew">${dpStr}</span></span>
+            <span class="inspect-sep">&middot;</span>
+            <span>Limit <span class="val-limit">${safeStr}</span></span>
+        </span>
+        ${renderPointStateTag(pt)}
+    `;
 }
 
-function renderSafetyBadge(psycho) {
+function updateInspectBar(safeId, pt) {
+    const bar = document.getElementById("chart-inspect-" + safeId);
+    if (!bar || !pt) return;
+    bar.classList.add("inspect-active");
+    bar.innerHTML = renderInspectContent(pt);
+}
+
+function renderSafetyTag(psycho) {
     if (!psycho || psycho.dew_point_c == null || psycho.safe_dew_point_c == null) {
         return "";
     }
     const margin = psycho.safe_dew_point_c - psycho.dew_point_c;
     if (margin < 0) {
-        return `<span class="badge badge-danger">Condensation Risk (${margin.toFixed(1)}°C)</span>`;
+        return `<span class="status-tag tag-danger"><span class="status-dot dot-danger"></span>Condensation risk (${margin.toFixed(1)}°C)</span>`;
     }
     if (margin < 1.0) {
-        return `<span class="badge badge-warning">Tight Margin (+${margin.toFixed(1)}°C)</span>`;
+        return `<span class="status-tag tag-warning"><span class="status-dot dot-warning"></span>Tight margin (+${margin.toFixed(1)}°C)</span>`;
     }
-    return `<span class="badge badge-success">Safe (+${margin.toFixed(1)}°C)</span>`;
+    return `<span class="status-tag tag-success"><span class="status-dot dot-success"></span>Safe (+${margin.toFixed(1)}°C)</span>`;
 }
 
 function renderRooms(state) {
     const grid = document.getElementById("rooms-grid");
+    const workspace = document.getElementById("dashboard-workspace");
     if (!grid || !state || !state.rooms) return;
 
     const indoorEntries = Object.entries(state.rooms)
@@ -332,6 +433,14 @@ function renderRooms(state) {
             return roomA.localeCompare(roomB);
         });
 
+    const dehumRoomCount = indoorEntries.filter(
+        ([, devs]) => devs.some(d => d.category === "dehumidifier")
+    ).length;
+    const isBalancedPair = indoorEntries.length === 2 && dehumRoomCount === 1;
+    if (workspace) {
+        workspace.classList.toggle("workspace-balanced", isBalancedPair);
+    }
+
     grid.innerHTML = "";
     if (!indoorEntries.length) {
         grid.innerHTML = `<div class="muted-placeholder">No indoor rooms configured.</div>`;
@@ -339,70 +448,96 @@ function renderRooms(state) {
     }
 
     for (const [room, devices] of indoorEntries) {
+        const hasDehum = devices.some(d => d.category === "dehumidifier");
+        const climateSensorCount = devices.filter(
+            d => d.category !== "dehumidifier" && (d.temperature_celsius != null || d.humidity_percent != null)
+        ).length;
         const psycho = state.psychrometrics && state.psychrometrics[room];
-        const card = document.createElement("div");
-        card.className = "card";
+        const card = document.createElement("article");
+        card.className = "card" + (isBalancedPair ? (hasDehum ? " room-primary" : " room-secondary") : "");
 
-        const safetyBadge = renderSafetyBadge(psycho);
-        const exclusionBadge = (psycho && psycho.is_excluded)
-            ? `<span class="badge badge-danger">Excluded (${escapeHtml(psycho.exclusion_label || "Active")})</span>`
+        const safetyTag = renderSafetyTag(psycho);
+        const exclusionTag = (psycho && psycho.is_excluded)
+            ? `<span class="status-tag tag-danger"><span class="status-dot dot-danger"></span>Excluded (${escapeHtml(psycho.exclusion_label || "Active")})</span>`
             : "";
 
         const headerHtml = `
             <div class="card-header">
-                <span class="room-title">📍 ${escapeHtml(formatRoomName(room))}</span>
-                <div class="header-badges">${safetyBadge}${exclusionBadge}</div>
+                <h2 class="room-title">${escapeHtml(formatRoomName(room))}</h2>
+                <div class="header-badges">${safetyTag}${exclusionTag}</div>
             </div>
         `;
 
-        let psychoHtml = "";
+        let climateBandHtml = "";
         if (psycho) {
-            psychoHtml = `
-                <div class="metrics-row">
-                    <div class="metric-box">
-                        <div class="metric-label">Indoor Air</div>
-                        <div class="metric-value">${psycho.indoor_temp_c != null ? psycho.indoor_temp_c.toFixed(1) + "°C" : "--"}</div>
-                        <div class="metric-sub">${psycho.indoor_rh_percent != null ? Math.round(psycho.indoor_rh_percent) + "% RH" : "--"}</div>
+            const tempVal = psycho.indoor_temp_c != null ? psycho.indoor_temp_c.toFixed(1) : "--";
+            const rhVal = psycho.indoor_rh_percent != null ? String(Math.round(psycho.indoor_rh_percent)) : "--";
+            const dpStr = psycho.dew_point_c != null ? `${psycho.dew_point_c.toFixed(1)}°C` : "--";
+            const limitStr = psycho.safe_dew_point_c != null ? `${psycho.safe_dew_point_c.toFixed(1)}°C` : "--";
+            const rawSafeStr = psycho.raw_safe_rh_percent != null ? `${psycho.raw_safe_rh_percent.toFixed(1)}%` : "--";
+            const targetSub = (hasDehum && psycho.safe_target_rh) ? `Target ${psycho.safe_target_rh}%` : "";
+
+            let autoLineHtml = "";
+            if (hasDehum && psycho.turn_on_threshold_rh != null && psycho.turn_off_threshold_rh != null) {
+                const cooldownHtml = (psycho.cooldown_remaining_seconds && psycho.cooldown_remaining_seconds > 1)
+                    ? `<span class="status-tag tag-warning"><span class="status-dot dot-warning"></span>Cooldown ${formatDuration(psycho.cooldown_remaining_seconds)}</span>`
+                    : "";
+                autoLineHtml = `
+                    <div class="auto-power-line">
+                        <span>Auto power &middot; ON &ge; <strong>${psycho.turn_on_threshold_rh.toFixed(1)}%</strong> &middot; OFF &le; <strong>${psycho.turn_off_threshold_rh.toFixed(1)}%</strong></span>
+                        ${cooldownHtml}
                     </div>
-                    <div class="metric-box">
-                        <div class="metric-label">Dew Point</div>
-                        <div class="metric-value" style="color: var(--accent);">${psycho.dew_point_c != null ? psycho.dew_point_c.toFixed(1) + "°C" : "--"}</div>
-                        <div class="metric-sub">Limit: ${psycho.safe_dew_point_c != null ? psycho.safe_dew_point_c.toFixed(1) + "°C" : "--"}</div>
+                `;
+            }
+
+            climateBandHtml = `
+                <div class="climate-band">
+                    <div class="hero-readings">
+                        <div class="hero-stat">
+                            <div class="hero-val-row">
+                                <span class="hero-num">${tempVal}</span><span class="hero-unit">&deg;C</span>
+                            </div>
+                            <span class="hero-label">Temperature</span>
+                        </div>
+                        <div class="hero-stat">
+                            <div class="hero-val-row">
+                                <span class="hero-num hero-rh">${rhVal}</span><span class="hero-unit hero-rh">%</span>
+                            </div>
+                            <span class="hero-label">Humidity</span>
+                        </div>
                     </div>
-                    <div class="metric-box">
-                        <div class="metric-label">Safe RH Max</div>
-                        <div class="metric-value" style="color: var(--warning);">${psycho.raw_safe_rh_percent != null ? psycho.raw_safe_rh_percent.toFixed(1) + "%" : "--"}</div>
-                        <div class="metric-sub">${psycho.safe_target_rh ? "Target: " + psycho.safe_target_rh + "%" : "--"}</div>
+                    <div class="psycho-strip">
+                        <div class="psycho-cell">
+                            <div class="psycho-label">Dew point</div>
+                            <div class="psycho-value val-dew">${dpStr}</div>
+                        </div>
+                        <div class="psycho-cell">
+                            <div class="psycho-label">Window limit</div>
+                            <div class="psycho-value val-limit">${limitStr}</div>
+                        </div>
+                        <div class="psycho-cell">
+                            <div class="psycho-label">Safe max RH</div>
+                            <div class="psycho-value">${rawSafeStr}</div>
+                            ${targetSub ? `<div class="psycho-sub">${targetSub}</div>` : ""}
+                        </div>
                     </div>
+                    ${autoLineHtml}
                 </div>
             `;
         }
 
-        const hasDehum = devices.some(d => d.category === "dehumidifier");
-        let autoPowerHtml = "";
-        if (hasDehum && psycho && psycho.turn_on_threshold_rh != null && psycho.turn_off_threshold_rh != null) {
-            const parts = [
-                `<span>Auto: <strong>ON ≥ ${psycho.turn_on_threshold_rh.toFixed(1)}%</strong> · <strong>OFF ≤ ${psycho.turn_off_threshold_rh.toFixed(1)}%</strong></span>`,
-            ];
-            if (psycho.cooldown_remaining_seconds && psycho.cooldown_remaining_seconds > 1) {
-                parts.push(`<span class="badge badge-warning">Cooldown ${formatDuration(psycho.cooldown_remaining_seconds)}</span>`);
-            }
-            autoPowerHtml = `<div class="auto-power-strip">${parts.join("")}</div>`;
-        }
+        const chartHtml = renderRoomChart(room, roomHistory[room] || []);
 
-        let devicesHtml = `<div class="devices-list">`;
+        let devicesHtml = `<div class="hardware-band">`;
         for (const dev of devices) {
-            devicesHtml += renderDeviceCard(dev);
+            devicesHtml += renderDeviceCard(dev, climateSensorCount);
         }
         devicesHtml += `</div>`;
 
-        const chartHtml = renderRoomChart(room, roomHistory[room] || []);
-
-        card.innerHTML = headerHtml + psychoHtml + autoPowerHtml + chartHtml + devicesHtml;
+        card.innerHTML = headerHtml + climateBandHtml + chartHtml + devicesHtml;
         grid.appendChild(card);
     }
 
-    // Bind mouse/touch chart inspection handlers directly so mouseleave doesn't depend on bubbling
     grid.querySelectorAll("svg[data-chart-id]").forEach(svg => {
         const safeId = svg.dataset.chartId;
         svg.addEventListener("mousemove", e => onChartHover(e, safeId));
@@ -424,12 +559,12 @@ function renderRoomChart(room, points) {
     if (!points || points.length === 0) {
         window.__roomCharts[safeId] = { points: [] };
         return `
-            <div class="chart-box">
+            <div class="chart-band">
                 <div class="chart-header">
-                    <span>📈 ${tfLabel} Climate &amp; Condensation</span>
+                    <span class="chart-title">${tfLabel} climate &amp; condensation</span>
                 </div>
                 <div class="chart-hint">
-                    ℹ️ <strong>Gathering Telemetry:</strong> Periodic sensor snapshots are recorded every cycle. Trend lines will appear here shortly.
+                    Gathering telemetry. Periodic sensor snapshots are recorded every cycle and trend lines will appear shortly.
                 </div>
             </div>
         `;
@@ -438,26 +573,18 @@ function renderRoomChart(room, points) {
     if (points.length === 1) {
         const pt = points[0];
         window.__roomCharts[safeId] = { points };
-        const tStr = pt.indoor_temp_c != null ? `${pt.indoor_temp_c.toFixed(1)}°C` : "--";
-        const rhStr = pt.indoor_rh_percent != null ? `${Math.round(pt.indoor_rh_percent)}%` : "--";
-        const dpStr = pt.dew_point_c != null ? `${pt.dew_point_c.toFixed(1)}°C` : "--";
         return `
-            <div class="chart-box">
+            <div class="chart-band">
                 <div class="chart-header">
-                    <span>📈 ${tfLabel} Climate &amp; Condensation (1 pt)</span>
+                    <span class="chart-title">${tfLabel} climate &amp; condensation (1 pt)</span>
                 </div>
-                <div class="chart-inspect-bar" id="chart-inspect-${safeId}">
-                    <span><strong>Latest (${formatAxisTime(pt.timestamp)}):</strong> 🌡️ <span style="color:#f43f5e">${tStr}</span> | 💧 <span style="color:#38bdf8">${rhStr}</span> | 💧 DewPt: <span style="color:#818cf8">${dpStr}</span></span>
+                <div class="chart-inspect-bar inspect-active" id="chart-inspect-${safeId}">
+                    ${renderInspectContent(pt)}
                 </div>
             </div>
         `;
     }
 
-    const W = 380, H = 176, PAD_LEFT = 32, PAD_RIGHT = 12;
-    const PLOT_W = W - PAD_LEFT - PAD_RIGHT;
-
-    // Track 1: Humidity (%) -> Y: 14 to 68
-    const T1_TOP = 14, T1_HEIGHT = 54, T1_BOTTOM = 68;
     const rhVals = points.map(p => p.indoor_rh_percent).filter(v => v != null);
     const rhMinRaw = rhVals.length ? Math.min(...rhVals) : 40;
     const rhMaxRaw = rhVals.length ? Math.max(...rhVals) : 60;
@@ -469,11 +596,9 @@ function renderRoomChart(room, points) {
     const minTs = points[0].timestamp;
     const maxTs = points[points.length - 1].timestamp;
     const spanTs = Math.max(1, maxTs - minTs);
-    const xFor = i => PAD_LEFT + ((points[i].timestamp - minTs) / spanTs) * PLOT_W;
+    const xFor = i => CHART_PAD_LEFT + ((points[i].timestamp - minTs) / spanTs) * CHART_PLOT_W;
     const yRh = v => T1_BOTTOM - ((Math.min(rhMax, Math.max(rhMin, v)) - rhMin) / (rhMax - rhMin)) * T1_HEIGHT;
 
-    // Track 2: Temperatures (°C) -> Y: 84 to 154
-    const T2_TOP = 84, T2_HEIGHT = 70, T2_BOTTOM = 154;
     const tVals = [];
     points.forEach(p => {
         if (p.indoor_temp_c != null) tVals.push(p.indoor_temp_c);
@@ -511,34 +636,32 @@ function renderRoomChart(room, points) {
         rhArea = `<polygon points="${firstRhX},${T1_BOTTOM} ${rhLine} ${lastRhX},${T1_BOTTOM}" fill="url(#rhGrad-${safeId})" />`;
     }
 
-    // Power ON & Defrost background bars
     let onBars = "";
     let hasPowerData = false;
     let hasDefrostData = false;
-    const maxRight = W - PAD_RIGHT;
+    const maxRight = CHART_W - CHART_PAD_RIGHT;
     points.forEach((p, i) => {
         if (!p.is_defrost && !p.is_on) return;
-        let x0 = Math.max(PAD_LEFT, Math.min(maxRight, xFor(i)));
+        let x0 = Math.max(CHART_PAD_LEFT, Math.min(maxRight, xFor(i)));
         let w;
         if (i < points.length - 1) {
             const x1 = Math.max(x0, Math.min(maxRight, xFor(i + 1)));
             w = Math.min(Math.max(1.5, x1 - x0), maxRight - x0);
         } else {
             w = 1.5;
-            x0 = Math.max(PAD_LEFT, maxRight - w);
+            x0 = Math.max(CHART_PAD_LEFT, maxRight - w);
         }
         if (w <= 0) return;
         if (p.is_defrost) {
             hasPowerData = true;
             hasDefrostData = true;
-            onBars += `<rect x="${x0.toFixed(1)}" y="${T1_TOP}" width="${w.toFixed(1)}" height="${T1_HEIGHT}" fill="rgba(168, 85, 247, 0.28)" />`;
+            onBars += `<rect x="${x0.toFixed(1)}" y="${T1_TOP}" width="${w.toFixed(1)}" height="${T1_HEIGHT}" fill="var(--chart-defrost-fill)" />`;
         } else if (p.is_on) {
             hasPowerData = true;
-            onBars += `<rect x="${x0.toFixed(1)}" y="${T1_TOP}" width="${w.toFixed(1)}" height="${T1_HEIGHT}" fill="rgba(56, 189, 248, 0.18)" />`;
+            onBars += `<rect x="${x0.toFixed(1)}" y="${T1_TOP}" width="${w.toFixed(1)}" height="${T1_HEIGHT}" fill="var(--chart-on-fill)" />`;
         }
     });
 
-    // Shaded condensation-risk spans where Dew Point > Window Limit on Track 2
     let riskAreas = "";
     let hasRiskData = false;
     let segStart = -1;
@@ -550,7 +673,7 @@ function renderRoomChart(room, points) {
             const yTop = yTemp(points[startIdx].dew_point_c);
             const yBot = yTemp(points[startIdx].safe_dew_point_c);
             const h = Math.max(2, yBot - yTop);
-            riskAreas += `<rect x="${Math.max(PAD_LEFT, x - 1.5).toFixed(1)}" y="${yTop.toFixed(1)}" width="3" height="${h.toFixed(1)}" fill="rgba(239, 68, 68, 0.24)" />`;
+            riskAreas += `<rect x="${Math.max(CHART_PAD_LEFT, x - 1.5).toFixed(1)}" y="${yTop.toFixed(1)}" width="3" height="${h.toFixed(1)}" fill="var(--chart-risk-fill)" />`;
             return;
         }
         const topPts = [];
@@ -561,7 +684,7 @@ function renderRoomChart(room, points) {
             botPts.push(`${x},${yTemp(points[k].safe_dew_point_c).toFixed(1)}`);
         }
         botPts.reverse();
-        riskAreas += `<polygon points="${topPts.join(" ")} ${botPts.join(" ")}" fill="rgba(239, 68, 68, 0.24)" />`;
+        riskAreas += `<polygon points="${topPts.join(" ")} ${botPts.join(" ")}" fill="var(--chart-risk-fill)" />`;
     };
     points.forEach((p, i) => {
         const isRisk = p.dew_point_c != null && p.safe_dew_point_c != null && p.dew_point_c > p.safe_dew_point_c;
@@ -576,7 +699,6 @@ function renderRoomChart(room, points) {
         flushRiskSegment(segStart, points.length - 1);
     }
 
-    // Target RH line in distinct emerald dashed stroke on Track 1
     let targetRhLine = "";
     let hasTargetRh = false;
     const lastTarget = points.findLast
@@ -585,169 +707,200 @@ function renderRoomChart(room, points) {
     if (lastTarget != null && lastTarget >= rhMin && lastTarget <= rhMax) {
         hasTargetRh = true;
         const targetY = yRh(lastTarget).toFixed(1);
-        targetRhLine = `<line x1="${PAD_LEFT}" y1="${targetY}" x2="${W - PAD_RIGHT}" y2="${targetY}" stroke="#10b981" stroke-width="1.2" stroke-dasharray="3,3" opacity="0.85" />`;
+        targetRhLine = `<line x1="${CHART_PAD_LEFT}" y1="${targetY}" x2="${CHART_W - CHART_PAD_RIGHT}" y2="${targetY}" stroke="var(--success)" stroke-width="1.2" stroke-dasharray="3,3" opacity="0.85" />`;
     }
 
-    const latest = points[points.length - 1];
-    const latestTime = formatAxisTime(latest.timestamp);
-    const latestT = latest.indoor_temp_c != null ? `${latest.indoor_temp_c.toFixed(1)}°C` : "--";
-    const latestRh = latest.indoor_rh_percent != null ? `${Math.round(latest.indoor_rh_percent)}%` : "--";
-    const latestDp = latest.dew_point_c != null ? `${latest.dew_point_c.toFixed(1)}°C` : "--";
-    const latestSafe = latest.safe_dew_point_c != null ? `${latest.safe_dew_point_c.toFixed(1)}°C` : "--";
+    const xTickFracs = [0, 0.25, 0.5, 0.75];
+    const xTicksSvg = xTickFracs.map((f, idx) => {
+        const anchor = idx === 0 ? "start" : "middle";
+        const xPos = (CHART_PAD_LEFT + CHART_PLOT_W * f).toFixed(1);
+        return `<text x="${xPos}" y="${CHART_H - 4}" fill="var(--chart-axis)" font-size="8.5" text-anchor="${anchor}">${formatAxisTime(minTs + spanTs * f)}</text>`;
+    }).join("") + `<text x="${CHART_W - CHART_PAD_RIGHT}" y="${CHART_H - 4}" fill="var(--chart-axis)" font-size="8.5" text-anchor="end">Now</text>`;
 
     return `
-        <div class="chart-box">
+        <div class="chart-band">
             <div class="chart-header">
-                <span>📈 ${tfLabel} Climate &amp; Condensation (${points.length} pts)</span>
-                <div class="chart-legend">
-                    <span class="chart-legend-item"><span style="color: #38bdf8;">━</span> RH%</span>
-                    ${hasTargetRh ? `<span class="chart-legend-item"><span style="color: #10b981;">┅</span> Target RH</span>` : ""}
-                    <span class="chart-legend-item"><span style="color: #f43f5e;">━</span> Temp</span>
-                    <span class="chart-legend-item"><span style="color: #818cf8;">━</span> Dew Pt</span>
-                    <span class="chart-legend-item"><span style="color: #f59e0b;">┅</span> Limit</span>
-                    ${hasPowerData ? `<span class="chart-legend-item"><span style="color: rgba(56, 189, 248, 0.9);">█</span> ON</span>` : ""}
-                    ${hasDefrostData ? `<span class="chart-legend-item"><span style="color: rgba(168, 85, 247, 0.95);">█</span> Defrost</span>` : ""}
-                    ${hasRiskData ? `<span class="chart-legend-item"><span style="color: rgba(239, 68, 68, 0.85);">█</span> Risk</span>` : ""}
+                <span class="chart-title">${tfLabel} climate &amp; condensation</span>
+                <div class="chart-inspect-bar" id="chart-inspect-${safeId}">
+                    ${RESTING_INSPECT_HTML}
                 </div>
             </div>
 
-            <div class="chart-inspect-bar" id="chart-inspect-${safeId}">
-                <span><strong>Latest (${latestTime}):</strong> 🌡️ <span style="color:#f43f5e;font-weight:700;">${latestT}</span> | 💧 <span style="color:#38bdf8;font-weight:700;">${latestRh} RH</span> | 💧 DewPt: <span style="color:#818cf8;font-weight:700;">${latestDp}</span> (Limit: <span style="color:#f59e0b;font-weight:700;">${latestSafe}</span>)</span>
-                ${latest.is_defrost ? `<span class="badge badge-purple">❄️ Defrost</span>` : (latest.is_on != null ? `<span class="badge ${latest.is_on ? "badge-primary" : "badge-secondary"}">${latest.is_on ? "⚡ ON" : "⚪ OFF"}</span>` : "")}
-            </div>
-
-            <svg id="chart-svg-${safeId}" class="chart-svg" data-chart-id="${safeId}" viewBox="0 0 ${W} ${H}" width="100%" height="176">
+            <svg id="chart-svg-${safeId}" class="chart-svg" data-chart-id="${safeId}" viewBox="0 0 ${CHART_W} ${CHART_H}">
                 <defs>
                     <linearGradient id="rhGrad-${safeId}" x1="0" y1="0" x2="0" y2="1">
-                        <stop offset="0%" stop-color="#38bdf8" stop-opacity="0.25"/>
-                        <stop offset="100%" stop-color="#38bdf8" stop-opacity="0.0"/>
+                        <stop offset="0%" stop-color="var(--primary)" stop-opacity="0.18"/>
+                        <stop offset="100%" stop-color="var(--primary)" stop-opacity="0.0"/>
                     </linearGradient>
                 </defs>
 
-                <text x="${PAD_LEFT}" y="10" fill="#94a3b8" font-size="8.5" font-weight="700">HUMIDITY (%)</text>
-                <line x1="${PAD_LEFT}" y1="${T1_TOP}" x2="${W - PAD_RIGHT}" y2="${T1_TOP}" stroke="rgba(255,255,255,0.06)" stroke-dasharray="2,2" />
-                <text x="${PAD_LEFT - 4}" y="${T1_TOP + 3}" fill="#64748b" font-size="8" text-anchor="end">${rhMax}%</text>
+                <text x="${CHART_PAD_LEFT}" y="11" fill="var(--chart-axis)" font-size="8.5" font-weight="600" letter-spacing="0.04em">HUMIDITY (%)</text>
+                <line x1="${CHART_PAD_LEFT}" y1="${T1_TOP}" x2="${CHART_W - CHART_PAD_RIGHT}" y2="${T1_TOP}" stroke="var(--chart-grid-light)" stroke-dasharray="2,2" />
+                <text x="${CHART_PAD_LEFT - 5}" y="${T1_TOP + 3}" fill="var(--chart-axis)" font-size="8.5" text-anchor="end">${rhMax}%</text>
 
-                <line x1="${PAD_LEFT}" y1="${T1_TOP + T1_HEIGHT / 2}" x2="${W - PAD_RIGHT}" y2="${T1_TOP + T1_HEIGHT / 2}" stroke="rgba(255,255,255,0.04)" stroke-dasharray="2,2" />
-                <text x="${PAD_LEFT - 4}" y="${T1_TOP + T1_HEIGHT / 2 + 3}" fill="#64748b" font-size="8" text-anchor="end">${rhMid}%</text>
+                <line x1="${CHART_PAD_LEFT}" y1="${T1_TOP + T1_HEIGHT / 2}" x2="${CHART_W - CHART_PAD_RIGHT}" y2="${T1_TOP + T1_HEIGHT / 2}" stroke="var(--chart-grid-light)" stroke-dasharray="2,2" />
+                <text x="${CHART_PAD_LEFT - 5}" y="${T1_TOP + T1_HEIGHT / 2 + 3}" fill="var(--chart-axis)" font-size="8.5" text-anchor="end">${rhMid}%</text>
 
-                <line x1="${PAD_LEFT}" y1="${T1_BOTTOM}" x2="${W - PAD_RIGHT}" y2="${T1_BOTTOM}" stroke="rgba(255,255,255,0.08)" />
-                <text x="${PAD_LEFT - 4}" y="${T1_BOTTOM + 3}" fill="#64748b" font-size="8" text-anchor="end">${rhMin}%</text>
+                <line x1="${CHART_PAD_LEFT}" y1="${T1_BOTTOM}" x2="${CHART_W - CHART_PAD_RIGHT}" y2="${T1_BOTTOM}" stroke="var(--chart-grid)" />
+                <text x="${CHART_PAD_LEFT - 5}" y="${T1_BOTTOM + 3}" fill="var(--chart-axis)" font-size="8.5" text-anchor="end">${rhMin}%</text>
 
                 ${onBars}
                 ${rhArea}
                 ${targetRhLine}
-                ${rhLine ? `<polyline fill="none" stroke="#38bdf8" stroke-width="2" points="${rhLine}" />` : ""}
+                ${rhLine ? `<polyline fill="none" stroke="var(--primary)" stroke-width="1.8" stroke-linejoin="round" points="${rhLine}" />` : ""}
 
-                <text x="${PAD_LEFT}" y="80" fill="#94a3b8" font-size="8.5" font-weight="700">TEMPERATURE &amp; DEW POINT (°C)</text>
-                <line x1="${PAD_LEFT}" y1="${T2_TOP}" x2="${W - PAD_RIGHT}" y2="${T2_TOP}" stroke="rgba(255,255,255,0.06)" stroke-dasharray="2,2" />
-                <text x="${PAD_LEFT - 4}" y="${T2_TOP + 3}" fill="#64748b" font-size="8" text-anchor="end">${tMax}°C</text>
+                <text x="${CHART_PAD_LEFT}" y="93" fill="var(--chart-axis)" font-size="8.5" font-weight="600" letter-spacing="0.04em">TEMPERATURE &amp; DEW POINT (&deg;C)</text>
+                <line x1="${CHART_PAD_LEFT}" y1="${T2_TOP}" x2="${CHART_W - CHART_PAD_RIGHT}" y2="${T2_TOP}" stroke="var(--chart-grid-light)" stroke-dasharray="2,2" />
+                <text x="${CHART_PAD_LEFT - 5}" y="${T2_TOP + 3}" fill="var(--chart-axis)" font-size="8.5" text-anchor="end">${tMax}°</text>
 
-                <line x1="${PAD_LEFT}" y1="${T2_TOP + T2_HEIGHT / 2}" x2="${W - PAD_RIGHT}" y2="${T2_TOP + T2_HEIGHT / 2}" stroke="rgba(255,255,255,0.04)" stroke-dasharray="2,2" />
-                <text x="${PAD_LEFT - 4}" y="${T2_TOP + T2_HEIGHT / 2 + 3}" fill="#64748b" font-size="8" text-anchor="end">${tMid}°C</text>
+                <line x1="${CHART_PAD_LEFT}" y1="${T2_TOP + T2_HEIGHT / 2}" x2="${CHART_W - CHART_PAD_RIGHT}" y2="${T2_TOP + T2_HEIGHT / 2}" stroke="var(--chart-grid-light)" stroke-dasharray="2,2" />
+                <text x="${CHART_PAD_LEFT - 5}" y="${T2_TOP + T2_HEIGHT / 2 + 3}" fill="var(--chart-axis)" font-size="8.5" text-anchor="end">${tMid}°</text>
 
-                <line x1="${PAD_LEFT}" y1="${T2_BOTTOM}" x2="${W - PAD_RIGHT}" y2="${T2_BOTTOM}" stroke="rgba(255,255,255,0.08)" />
-                <text x="${PAD_LEFT - 4}" y="${T2_BOTTOM + 3}" fill="#64748b" font-size="8" text-anchor="end">${tMin}°C</text>
+                <line x1="${CHART_PAD_LEFT}" y1="${T2_BOTTOM}" x2="${CHART_W - CHART_PAD_RIGHT}" y2="${T2_BOTTOM}" stroke="var(--chart-grid)" />
+                <text x="${CHART_PAD_LEFT - 5}" y="${T2_BOTTOM + 3}" fill="var(--chart-axis)" font-size="8.5" text-anchor="end">${tMin}°</text>
 
                 ${riskAreas}
-                ${safeDpLine ? `<polyline fill="none" stroke="#f59e0b" stroke-width="1.6" stroke-dasharray="3,3" points="${safeDpLine}" />` : ""}
-                ${dpLine ? `<polyline fill="none" stroke="#818cf8" stroke-width="2" points="${dpLine}" />` : ""}
-                ${tempLine ? `<polyline fill="none" stroke="#f43f5e" stroke-width="1.8" points="${tempLine}" />` : ""}
+                ${safeDpLine ? `<polyline fill="none" stroke="var(--warning)" stroke-width="1.4" stroke-dasharray="3,3" points="${safeDpLine}" />` : ""}
+                ${dpLine ? `<polyline fill="none" stroke="var(--dew)" stroke-width="1.8" stroke-linejoin="round" points="${dpLine}" />` : ""}
+                ${tempLine ? `<polyline fill="none" stroke="var(--temp)" stroke-width="1.7" stroke-linejoin="round" points="${tempLine}" />` : ""}
 
-                <text x="${PAD_LEFT}" y="168" fill="#64748b" font-size="7.2" text-anchor="start">${formatAxisTime(minTs)}</text>
-                <text x="${PAD_LEFT + PLOT_W * 0.5}" y="168" fill="#64748b" font-size="7.2" text-anchor="middle">${formatAxisTime(minTs + spanTs * 0.5)}</text>
-                <text x="${W - PAD_RIGHT}" y="168" fill="#64748b" font-size="7.2" text-anchor="end">Now</text>
+                ${xTicksSvg}
 
-                <line id="cursor-line-${safeId}" x1="0" y1="${T1_TOP}" x2="0" y2="${T2_BOTTOM}" stroke="rgba(255,255,255,0.45)" stroke-width="1" stroke-dasharray="2,2" visibility="hidden" />
-                <circle id="cursor-dot-rh-${safeId}" cx="0" cy="0" r="3" fill="#38bdf8" stroke="#0f172a" stroke-width="1" visibility="hidden" />
-                <circle id="cursor-dot-temp-${safeId}" cx="0" cy="0" r="3" fill="#f43f5e" stroke="#0f172a" stroke-width="1" visibility="hidden" />
-                <circle id="cursor-dot-dp-${safeId}" cx="0" cy="0" r="3" fill="#818cf8" stroke="#0f172a" stroke-width="1" visibility="hidden" />
+                <line id="cursor-line-${safeId}" x1="0" y1="${T1_TOP}" x2="0" y2="${T2_BOTTOM}" stroke="var(--chart-cursor)" stroke-width="1" stroke-dasharray="2,2" visibility="hidden" />
+                <circle id="cursor-dot-rh-${safeId}" cx="0" cy="0" r="3.2" fill="var(--primary)" stroke="var(--surface)" stroke-width="1.2" visibility="hidden" />
+                <circle id="cursor-dot-temp-${safeId}" cx="0" cy="0" r="3.2" fill="var(--temp)" stroke="var(--surface)" stroke-width="1.2" visibility="hidden" />
+                <circle id="cursor-dot-dp-${safeId}" cx="0" cy="0" r="3.2" fill="var(--dew)" stroke="var(--surface)" stroke-width="1.2" visibility="hidden" />
             </svg>
+
+            <div class="chart-legend">
+                <span class="chart-legend-item"><span class="swatch swatch-line" style="background: var(--primary);"></span>RH</span>
+                ${hasTargetRh ? `<span class="chart-legend-item"><span class="swatch swatch-dashed" style="color: var(--success);"></span>Target</span>` : ""}
+                <span class="chart-legend-item"><span class="swatch swatch-line" style="background: var(--temp);"></span>Temp</span>
+                <span class="chart-legend-item"><span class="swatch swatch-line" style="background: var(--dew);"></span>Dew pt</span>
+                <span class="chart-legend-item"><span class="swatch swatch-dashed" style="color: var(--warning);"></span>Limit</span>
+                ${hasPowerData ? `<span class="chart-legend-item"><span class="swatch swatch-fill" style="background: var(--chart-on-fill); border: 1px solid var(--primary);"></span>ON</span>` : ""}
+                ${hasDefrostData ? `<span class="chart-legend-item"><span class="swatch swatch-fill" style="background: var(--chart-defrost-fill); border: 1px solid var(--purple);"></span>Defrost</span>` : ""}
+                ${hasRiskData ? `<span class="chart-legend-item"><span class="swatch swatch-fill" style="background: var(--chart-risk-fill); border: 1px solid var(--danger);"></span>Risk</span>` : ""}
+            </div>
         </div>
     `;
 }
 
-function renderDeviceCard(dev) {
+function renderDeviceCard(dev, roomClimateSensorCount = 1) {
     const isDehum = dev.category === "dehumidifier";
     const isOnline = dev.is_online;
     const safeDevId = escapeHtml(dev.id);
     const isSleep = dev.current_mode === "sleep";
 
-    let html = `
-        <div class="device-card">
-            <div class="device-card-header">
-                <strong>${escapeHtml(dev.name)}</strong>
-                <span class="badge ${isOnline ? "badge-success" : "badge-danger"}">${isOnline ? "Online" : "Offline"}</span>
-            </div>
-    `;
-
-    html += `<div class="device-telemetry">`;
-    if (dev.temperature_celsius != null) html += `<span>🌡️ ${dev.temperature_celsius.toFixed(1)}°C</span>`;
-    if (dev.humidity_percent != null) {
-        if (isDehum) {
-            html += `<span class="builtin-sensor-note">Built-in RH: ${Math.round(dev.humidity_percent)}%${isSleep ? " (frozen in sleep)" : ""}</span>`;
-        } else {
-            html += `<span>💧 ${Math.round(dev.humidity_percent)}%</span>`;
+    if (!isDehum) {
+        const readouts = [];
+        if (roomClimateSensorCount > 1) {
+            if (dev.temperature_celsius != null) readouts.push(`${dev.temperature_celsius.toFixed(1)}°C`);
+            if (dev.humidity_percent != null) readouts.push(`${Math.round(dev.humidity_percent)}% RH`);
         }
-    }
-    if (dev.battery_percent != null) html += `<span>🔋 ${dev.battery_percent}%</span>`;
-    if (dev.is_tank_full) html += `<span class="badge badge-danger">⚠️ TANK FULL</span>`;
-    if (dev.status_flags && dev.status_flags.length) {
-        const flagsText = dev.status_flags.join(", ");
-        const isDefrost = dev.status_flags.includes("defrost");
-        html += `<span class="badge ${isDefrost ? "badge-purple" : "badge-secondary"}">${escapeHtml(flagsText)}</span>`;
-    }
-    html += `</div>`;
+        if (dev.battery_percent != null) readouts.push(`${dev.battery_percent}% batt`);
+        readouts.push(isOnline ? "Online" : "Offline");
 
-    if (isDehum) {
-        const isOn = dev.is_on;
-        const isHeld = dev.is_overridden;
-        const holdMins = dev.override_remaining_seconds ? Math.max(1, Math.ceil(dev.override_remaining_seconds / 60)) : 0;
-        const targetRh = dev.target_humidity_percent ?? 55;
-        const sliderDisabled = isSleep ? "disabled" : "";
-
-        html += `
-            <div class="control-group">
-                <div class="control-row">
-                    <span class="control-label">Power</span>
-                    <div style="display: flex; align-items: center; gap: 0.4rem;">
-                        ${isHeld ? `<span class="badge badge-warning">🔒 Hold ${holdMins}m</span>` : ""}
-                        <button type="button" class="btn-sm ${isOn ? "btn-primary" : "btn-secondary"}" data-device-id="${safeDevId}" data-action="${isOn ? "turn_off" : "turn_on"}">
-                            ${isOn ? "⚡ ON" : "⚪ OFF"}
-                        </button>
-                    </div>
-                </div>
-                <div class="control-row">
-                    <span class="control-label">Target RH</span>
-                    <div class="range-slider">
-                        <input type="range" data-device-id="${safeDevId}" data-action="set_target" min="${dev.humidity_range ? dev.humidity_range[0] : 35}" max="${dev.humidity_range ? dev.humidity_range[1] : 70}" step="${dev.humidity_step ?? 5}" value="${targetRh}" ${sliderDisabled}>
-                        <span class="slider-value">${targetRh}%</span>
-                        ${isSleep ? `<span class="badge badge-secondary">Locked in sleep</span>` : ""}
-                    </div>
-                </div>
-                <div class="control-row">
-                    <span class="control-label">Mode</span>
-                    <div class="mode-buttons">
-                        ${(dev.supported_modes || ["manual", "sleep", "laundry", "purify"]).map(m => `
-                            <button type="button" class="mode-btn ${dev.current_mode === m ? "active" : ""}" data-device-id="${safeDevId}" data-action="set_mode" data-mode="${escapeHtml(m)}">${escapeHtml(m)}</button>
-                        `).join("")}
-                    </div>
-                </div>
-                <div class="control-row">
-                    <span style="font-size: 0.8rem; color: var(--text-muted);">Manual Hold</span>
-                    <div class="mode-buttons">
-                        <button type="button" class="mode-btn" data-device-id="${safeDevId}" data-action="set_override" data-minutes="60">1h</button>
-                        <button type="button" class="mode-btn" data-device-id="${safeDevId}" data-action="set_override" data-minutes="120">2h</button>
-                        <button type="button" class="mode-btn" data-device-id="${safeDevId}" data-action="set_override" data-minutes="240">4h</button>
-                        ${isHeld ? `<button type="button" class="mode-btn active" data-device-id="${safeDevId}" data-action="clear_override">Resume Auto</button>` : ""}
-                    </div>
-                </div>
+        return `
+            <div class="sensor-row">
+                <span class="sensor-identity">
+                    <span class="status-dot ${isOnline ? "dot-success" : "dot-danger"}"></span>
+                    <span>${escapeHtml(dev.name)}</span>
+                </span>
+                <span class="sensor-readouts">${readouts.join(" &middot; ")}</span>
             </div>
         `;
     }
 
-    html += `</div>`;
-    return html;
+    const isOn = dev.is_on;
+    const isHeld = dev.is_overridden;
+    const holdMins = dev.override_remaining_seconds ? Math.max(1, Math.ceil(dev.override_remaining_seconds / 60)) : 0;
+    const targetRh = dev.target_humidity_percent ?? 55;
+    const sliderDisabled = isSleep ? "disabled" : "";
+
+    let flagsHtml = "";
+    if (dev.is_tank_full) {
+        flagsHtml += `<span class="status-tag tag-danger"><span class="status-dot dot-danger"></span>Tank full</span>`;
+    }
+    if (isHeld) {
+        flagsHtml += `<span class="status-tag tag-warning"><span class="status-dot dot-warning"></span>Hold ${holdMins}m</span>`;
+    }
+    if (dev.status_flags && dev.status_flags.length) {
+        const flagsText = dev.status_flags.join(", ");
+        const isDefrost = dev.status_flags.includes("defrost");
+        flagsHtml += `<span class="status-tag ${isDefrost ? "tag-purple" : ""}"><span class="status-dot ${isDefrost ? "dot-purple" : "dot-muted"}"></span>${escapeHtml(flagsText)}</span>`;
+    }
+
+    const builtinNote = dev.humidity_percent != null
+        ? `<div class="builtin-sensor-note">Unit sensor: ${Math.round(dev.humidity_percent)}%${isSleep ? " (paused in sleep)" : ""}</div>`
+        : "";
+
+    return `
+        <div class="dehum-panel">
+            <div class="dehum-header">
+                <div class="dehum-identity">
+                    <div class="dehum-name-row">
+                        <span class="status-dot ${isOnline ? "dot-success" : "dot-danger"}"></span>
+                        <span>${escapeHtml(dev.name)}</span>
+                        ${!isOnline ? `<span class="status-tag tag-danger">Offline</span>` : ""}
+                    </div>
+                    ${builtinNote}
+                </div>
+                <div class="dehum-flags">${flagsHtml}</div>
+            </div>
+
+            <div class="control-group">
+                <div class="control-row">
+                    <span class="control-label">Power</span>
+                    <button type="button" class="btn-sm power-toggle ${isOn ? "btn-primary" : "btn-secondary"}" data-device-id="${safeDevId}" data-action="${isOn ? "turn_off" : "turn_on"}">
+                        <span class="status-dot ${isOn ? "dot-success" : "dot-muted"}" style="${isOn ? "background: currentColor;" : ""}"></span>
+                        ${isOn ? "Running" : "Standby"}
+                    </button>
+                </div>
+                <div class="control-row control-row-mode">
+                    <span class="control-label">Mode</span>
+                    <div class="segmented-control">
+                        ${(dev.supported_modes || ["manual", "sleep", "laundry", "purify"]).map(m => `
+                            <button type="button" class="seg-btn ${dev.current_mode === m ? "active" : ""}" data-device-id="${safeDevId}" data-action="set_mode" data-mode="${escapeHtml(m)}">${escapeHtml(formatModeLabel(m))}</button>
+                        `).join("")}
+                    </div>
+                </div>
+                <div class="control-row control-row-slider">
+                    <span class="control-label">Target RH</span>
+                    <div class="range-slider">
+                        <input type="range" data-device-id="${safeDevId}" data-action="set_target" min="${dev.humidity_range ? dev.humidity_range[0] : 35}" max="${dev.humidity_range ? dev.humidity_range[1] : 70}" step="${dev.humidity_step ?? 5}" value="${targetRh}" ${sliderDisabled}>
+                        <span class="slider-value">${targetRh}%</span>
+                        ${isSleep ? `<span class="locked-note">(locked in sleep)</span>` : ""}
+                    </div>
+                </div>
+                <div class="control-row control-row-hold">
+                    <span class="control-label">Manual hold</span>
+                    <div class="segmented-control">
+                        <button type="button" class="seg-btn" data-device-id="${safeDevId}" data-action="set_override" data-minutes="60">1h</button>
+                        <button type="button" class="seg-btn" data-device-id="${safeDevId}" data-action="set_override" data-minutes="120">2h</button>
+                        <button type="button" class="seg-btn" data-device-id="${safeDevId}" data-action="set_override" data-minutes="240">4h</button>
+                        ${isHeld ? `<button type="button" class="seg-btn active" data-device-id="${safeDevId}" data-action="clear_override">Resume</button>` : ""}
+                    </div>
+                </div>
+            </div>
+        </div>
+    `;
+}
+
+function formatLogLine(line) {
+    const escaped = escapeHtml(line);
+    return escaped.replace(/\[([^\]]+)\]/g, (_, inner) => {
+        if (inner.startsWith("ACTION:")) {
+            return `<span class="log-tag-action">[${inner}]</span>`;
+        }
+        if (inner.startsWith("ERROR:") || inner === "CONDENSATION RISK ACTIVE") {
+            return `<span class="log-tag-err">[${inner}]</span>`;
+        }
+        if (inner.startsWith("EXCLUDED:") || inner.startsWith("MANUAL HOLD:") || inner.startsWith("turn-")) {
+            return `<span class="log-tag-warn">[${inner}]</span>`;
+        }
+        return `[${inner}]`;
+    });
 }
 
 function renderLogs(state) {
@@ -756,11 +909,11 @@ function renderLogs(state) {
     if (!state.last_evaluation_logs || !state.last_evaluation_logs.length) {
         consoleEl.innerHTML = `<div class="log-line">No evaluation events logged yet.</div>`;
     } else {
-        consoleEl.innerHTML = state.last_evaluation_logs.map(l => `<div class="log-line">${escapeHtml(l)}</div>`).join("");
+        consoleEl.innerHTML = state.last_evaluation_logs.map(l => `<div class="log-line">${formatLogLine(l)}</div>`).join("");
     }
     if (state.last_evaluation_time) {
         const d = new Date(state.last_evaluation_time * 1000);
-        document.getElementById("last-eval-time").textContent = "Last evaluated: " + d.toLocaleTimeString();
+        document.getElementById("last-eval-time").textContent = "Updated " + d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: false });
     }
 }
 
@@ -829,7 +982,7 @@ function buildExclusionRow(win) {
         <td data-label="Time">
             <span class="ex-time-pair">
                 <input type="time" class="ex-start" value="${escapeHtml(startVal)}" required>
-                <span>–</span>
+                <span>to</span>
                 <input type="time" class="ex-end" value="${escapeHtml(endVal)}" required>
             </span>
         </td>
@@ -1047,6 +1200,10 @@ async function triggerEvaluate(btn) {
 }
 
 function initDashboard() {
+    applyTheme(resolveInitialTheme());
+
+    document.getElementById("btn-theme").addEventListener("click", toggleTheme);
+
     document.getElementById("btn-refresh").addEventListener("click", async e => {
         const btn = e.currentTarget;
         btn.disabled = true;

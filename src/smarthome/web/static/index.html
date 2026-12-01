@@ -3,29 +3,30 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Smart Home Climate Dashboard</title>
+    <title>SmartHome Climate</title>
     <link rel="stylesheet" href="/static/styles.css">
 </head>
 <body>
     <div class="container">
-        <header>
+        <header class="topbar">
             <div class="brand">
                 <h1>SmartHome Climate</h1>
                 <span id="live-badge" class="live-badge">
                     <span class="live-dot"></span>
                     <span id="live-text">Live</span>
                 </span>
+                <span id="last-eval-time" class="eval-time">Syncing...</span>
             </div>
             <div class="header-actions">
-                <span id="last-eval-time" class="eval-time">Syncing...</span>
                 <div class="timeframe-group" role="group" aria-label="Chart timeframe">
                     <button type="button" class="tf-btn" data-hours="6">6h</button>
                     <button type="button" class="tf-btn active" data-hours="24">24h</button>
                     <button type="button" class="tf-btn" data-hours="72">72h</button>
                     <button type="button" class="tf-btn" data-hours="168">7d</button>
                 </div>
+                <button type="button" id="btn-theme" class="btn-theme btn-sm" aria-label="Toggle theme"></button>
                 <button type="button" id="btn-refresh" class="btn-secondary btn-sm">Refresh</button>
-                <button type="button" id="btn-evaluate" class="btn-primary btn-sm">Evaluate Now</button>
+                <button type="button" id="btn-evaluate" class="btn-primary btn-sm">Evaluate</button>
             </div>
         </header>
 
@@ -33,27 +34,29 @@
 
         <section id="outdoor-strip" class="outdoor-strip" style="display: none;" aria-label="Outdoor Weather"></section>
 
-        <details class="guide-box">
-            <summary>💡 Condensation Guide: Dew Point vs. Window Limit &amp; Auto-Power Logic</summary>
-            <p>
-                <strong>Dew Point (indigo)</strong> is the temperature at which moisture in room air condenses into water on glass.
-                Keeping it below the <strong>Window Limit (amber)</strong> prevents window condensation and mold.
-                Red shaded regions indicate times when Dew Point exceeded Window Limit; green dashed lines show the dehumidifier RH target, blue bars show runtime ON, and purple bars show defrost cycles.
-            </p>
-        </details>
+        <div id="dashboard-workspace" class="workspace">
+            <main class="grid" id="rooms-grid">
+                <div class="muted-placeholder">Loading room data...</div>
+            </main>
 
-        <main class="grid" id="rooms-grid">
-            <div class="muted-placeholder">Loading room data...</div>
-        </main>
+            <section class="logs-card" aria-label="Automation decision logs">
+                <div class="logs-header">
+                    <span class="logs-title">Automation Decision Log</span>
+                </div>
+                <div class="log-console" id="log-console">
+                    <div class="log-line">Waiting for first evaluation cycle...</div>
+                </div>
+            </section>
+        </div>
 
         <div class="accordion" id="config-accordion">
             <div class="accordion-header" id="config-accordion-header" role="button" tabindex="0" aria-expanded="false">
-                <span>⚙️ Automation, Schedule &amp; Exclusion Settings</span>
-                <span id="accordion-arrow">▼</span>
+                <span>Automation, Schedule &amp; Exclusion Settings</span>
+                <span id="accordion-arrow" class="accordion-action">Configure</span>
             </div>
             <div class="accordion-content">
                 <form id="config-form">
-                    <h3 class="section-heading heading-primary">1. Condensation Prevention &amp; Auto-Power</h3>
+                    <h3 class="section-heading">01 &middot; Condensation Prevention &amp; Auto-Power</h3>
                     <div class="form-grid">
                         <div class="form-field">
                             <label class="checkbox-label">
@@ -107,11 +110,11 @@
                             </select>
                         </div>
                         <div class="form-field">
-                            <label for="cfg-safety-margin">Safety Margin (°C)</label>
+                            <label for="cfg-safety-margin">Safety Margin (&deg;C)</label>
                             <input type="number" id="cfg-safety-margin" min="0" max="10" step="0.5">
                         </div>
                         <div class="form-field">
-                            <label for="cfg-fixed-dp">Fixed Target Dew Point (°C, optional)</label>
+                            <label for="cfg-fixed-dp">Fixed Target Dew Point (&deg;C, optional)</label>
                             <input type="number" id="cfg-fixed-dp" min="-10" max="30" step="0.5" placeholder="Window mode (auto)">
                         </div>
                         <div class="form-field">
@@ -120,7 +123,7 @@
                         </div>
                     </div>
 
-                    <h3 class="section-heading heading-warning">2. Health &amp; Alert Notifications</h3>
+                    <h3 class="section-heading">02 &middot; Health &amp; Alert Notifications</h3>
                     <div class="form-grid">
                         <div class="form-field">
                             <label class="checkbox-label">
@@ -135,11 +138,11 @@
                         </div>
                         <div class="form-field">
                             <label for="cfg-webhook-url">Alert Webhook URL (optional)</label>
-                            <input type="text" id="cfg-webhook-url" placeholder="https://ntfy.sh/your-topic">
+                            <input type="text" id="cfg-webhook-url" placeholder="https://example.com/alerts">
                         </div>
                     </div>
 
-                    <h3 class="section-heading heading-accent">3. Quiet Hours &amp; Mode Schedule</h3>
+                    <h3 class="section-heading">03 &middot; Quiet Hours &amp; Mode Schedule</h3>
                     <div class="form-grid">
                         <div class="form-field">
                             <label class="checkbox-label">
@@ -173,16 +176,16 @@
                     </div>
 
                     <div class="days-block">
-                        <label class="days-block-label">Active Night Schedule Days:</label>
+                        <label class="days-block-label">Active Night Schedule Days</label>
                         <div class="days-selector" id="night-days"></div>
                     </div>
 
                     <div class="days-block">
-                        <label class="days-block-label">Stay in Night Mode All Day on these days:</label>
+                        <label class="days-block-label">Stay in Night Mode All Day</label>
                         <div class="days-selector" id="all-day-sleep-days"></div>
                     </div>
 
-                    <h3 class="section-heading heading-danger">4. Exclusion Windows (Force OFF &amp; Block Power)</h3>
+                    <h3 class="section-heading">04 &middot; Exclusion Windows (Force OFF &amp; Block Power)</h3>
                     <div class="exclusion-wrap">
                         <table class="exclusion-table" id="exclusions-table">
                             <thead>
@@ -200,7 +203,7 @@
                     </div>
                     <button type="button" id="btn-add-exclusion" class="btn-secondary btn-sm">+ Add Exclusion Window</button>
 
-                    <h3 class="section-heading heading-muted">5. Location &amp; Polling</h3>
+                    <h3 class="section-heading">05 &middot; Location &amp; Polling</h3>
                     <div class="form-grid">
                         <div class="form-field">
                             <label for="cfg-loc-city">City / Station Label</label>
@@ -221,21 +224,23 @@
                     </div>
 
                     <div class="form-actions">
-                        <button type="submit" id="btn-save-config" class="btn-primary">Save &amp; Apply Changes</button>
+                        <button type="submit" id="btn-save-config" class="btn-primary">Save &amp; Apply</button>
                         <button type="button" id="btn-reset-config" class="btn-secondary">Reset Form</button>
                     </div>
                 </form>
             </div>
         </div>
 
-        <div class="card">
-            <div class="card-header">
-                <span class="logs-title">📜 Automation Decision Logs</span>
-            </div>
-            <div class="log-console" id="log-console">
-                <div class="log-line">Waiting for first evaluation cycle...</div>
-            </div>
-        </div>
+        <footer class="dashboard-footer">
+            <details class="reference-note">
+                <summary>How dew point, window limit &amp; auto-power work</summary>
+                <p>
+                    <strong>Dew point</strong> is the temperature at which indoor air saturates and condenses on cold glass.
+                    Keeping it below the <strong>Window limit</strong> prevents condensation and mould.
+                    Shaded red spans mark when dew point exceeded the limit; blue marks active drying, violet marks defrost cycles, and dashed green marks the target RH threshold.
+                </p>
+            </details>
+        </footer>
     </div>
 
     <div id="toast-container" class="toast-container" aria-live="polite"></div>

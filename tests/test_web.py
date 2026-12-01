@@ -429,6 +429,12 @@ def test_static_frontend_dom_ids_and_api_contract():
     _check_balanced_delimiters(styles_css, allow_regex=False)
     _check_balanced_delimiters(app_js, allow_regex=True)
 
+    emoji_re = re.compile(r"[\U0001F300-\U0001FAFF\u2600-\u27BF]")
+    assert not emoji_re.search(index_html), "index.html must not contain emojis"
+    assert not emoji_re.search(app_js), "app.js must not contain emojis"
+    assert '[data-theme="dark"]' in styles_css
+    assert 'id="btn-theme"' in index_html
+
     node_bin = shutil.which("node")
     if node_bin:
         proc = subprocess.run([node_bin, "--check", str(static_dir / "app.js")], check=False)

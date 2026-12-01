@@ -8,6 +8,14 @@ Automations select devices by trait and room.
 
 ---
 
+## Dashboard
+
+![SmartHome Climate Dashboard](docs/dashboard.png)
+
+*Web dashboard showing synthetic telemetry across rooms, psychrometric safety margins, historical humidity/dew-point charts, dehumidifier controls, and light/dark theme support.*
+
+---
+
 ## Installation
 
 Requires Python 3.9+. Install it in editable mode (the package uses a `src/`
