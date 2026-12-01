@@ -38,6 +38,8 @@ let roomHistory = {};
 let selectedHistoryHours = 24;
 let isHoveringChart = false;
 let isDraggingControl = false;
+let pendingFilterResetDevId = null;
+let pendingFilterResetTimer = null;
 
 window.__roomCharts = window.__roomCharts || {};
 
@@ -197,7 +199,7 @@ async function fetchState(opts = {}) {
         updateConnectionBadge(true, currentState.last_evaluation_time, pollSec);
         renderAlerts(currentState.alerts || []);
         renderOutdoorStrip(currentState);
-        if (!(background && (isHoveringChart || isDraggingControl))) {
+        if (!(background && (isHoveringChart || isDraggingControl || pendingFilterResetDevId !== null))) {
             renderRooms(currentState);
         }
         renderLogs(currentState);
@@ -835,6 +837,45 @@ function renderDeviceCard(dev, roomClimateSensorCount = 1) {
         ? `<div class="builtin-sensor-note">Unit sensor: ${Math.round(dev.humidity_percent)}%${isSleep ? " (paused in sleep)" : ""}</div>`
         : "";
 
+    let filterHtml = "";
+    if (dev.filter_life) {
+        const fl = dev.filter_life;
+        const remPct = Math.max(0, Math.min(100, Math.round(fl.remaining_percent ?? 100)));
+        const daysLeft = Math.max(0, Math.round(fl.estimated_days_left ?? 0));
+        const tone = fl.status === "replace" ? "filter-danger" : (fl.status === "due_soon" ? "filter-warn" : "filter-good");
+        const paceLabel = fl.limiting_factor === "usage" ? "usage pace" : "guideline";
+        const isConfirming = pendingFilterResetDevId === dev.id;
+
+        filterHtml = `
+            <div class="control-row filter-row">
+                <div class="filter-head">
+                    <div class="filter-title-wrap">
+                        <span class="control-label">HEPA filter</span>
+                        <span class="filter-pct ${tone}">${remPct}% left</span>
+                        <span class="filter-eta">&middot; ~${daysLeft}d (${paceLabel})</span>
+                    </div>
+                    <div class="filter-actions">
+                        ${isConfirming ? `
+                            <span class="filter-confirm-prompt">Reset filter?</span>
+                            <button type="button" class="btn-danger btn-sm" data-device-id="${safeDevId}" data-action="confirm_reset_filter">Confirm</button>
+                            <button type="button" class="btn-secondary btn-sm" data-device-id="${safeDevId}" data-action="cancel_reset_filter">Cancel</button>
+                        ` : `
+                            <button type="button" class="btn-secondary btn-sm" data-device-id="${safeDevId}" data-action="prompt_reset_filter">Reset</button>
+                        `}
+                    </div>
+                </div>
+                <div class="filter-bar-track" role="progressbar" aria-valuenow="${remPct}" aria-valuemin="0" aria-valuemax="100">
+                    <div class="filter-bar-fill ${tone}" style="width: ${remPct}%;"></div>
+                </div>
+                <div class="filter-meta">
+                    <span>${Number(fl.runtime_hours || 0).toFixed(1)}h / ${fl.rated_runtime_hours}h runtime</span>
+                    <span>&middot;</span>
+                    <span>${Math.round(fl.days_elapsed || 0)}d / ${fl.max_days}d guideline</span>
+                </div>
+            </div>
+        `;
+    }
+
     return `
         <div class="dehum-panel">
             <div class="dehum-header">
@@ -882,6 +923,7 @@ function renderDeviceCard(dev, roomClimateSensorCount = 1) {
                         ${isHeld ? `<button type="button" class="seg-btn active" data-device-id="${safeDevId}" data-action="clear_override">Resume</button>` : ""}
                     </div>
                 </div>
+                ${filterHtml}
             </div>
         </div>
     `;
@@ -1258,6 +1300,33 @@ function initDashboard() {
         if (!btn || btn.disabled) return;
         const devId = btn.dataset.deviceId;
         const action = btn.dataset.action;
+
+        if (action === "prompt_reset_filter") {
+            pendingFilterResetDevId = devId;
+            if (pendingFilterResetTimer) clearTimeout(pendingFilterResetTimer);
+            pendingFilterResetTimer = setTimeout(() => {
+                pendingFilterResetDevId = null;
+                pendingFilterResetTimer = null;
+                if (currentState) renderRooms(currentState);
+            }, 10000);
+            if (currentState) renderRooms(currentState);
+            return;
+        }
+        if (action === "cancel_reset_filter") {
+            pendingFilterResetDevId = null;
+            if (pendingFilterResetTimer) clearTimeout(pendingFilterResetTimer);
+            pendingFilterResetTimer = null;
+            if (currentState) renderRooms(currentState);
+            return;
+        }
+        if (action === "confirm_reset_filter") {
+            pendingFilterResetDevId = null;
+            if (pendingFilterResetTimer) clearTimeout(pendingFilterResetTimer);
+            pendingFilterResetTimer = null;
+            sendCommand(devId, "reset_filter", { confirm: true }, btn);
+            return;
+        }
+
         const params = {};
         if (btn.dataset.mode) params.mode = btn.dataset.mode;
         if (btn.dataset.minutes) params.minutes = parseInt(btn.dataset.minutes, 10);

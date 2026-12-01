@@ -199,3 +199,62 @@ def test_runtime_overrides_and_cooldown_persist_across_restart(tmp_path):
         assert cond_auto._last_power_change.get("dh_bed") == recorded_ts
     finally:
         app2.stop()
+
+
+def test_filter_life_tracks_runtime_guideline_and_persists_reset(tmp_path):
+    from datetime import datetime, timedelta
+
+    db_file = tmp_path / "filter_state.db"
+    cfg = SmartHomeConfig.from_dict(
+        {
+            "location": {"latitude": 0.0, "longitude": 0.0, "city": "Test City"},
+            "condensation": {"enabled": False},
+            "quiet_schedule": {"enabled": False},
+            "alerts": {"enabled": False},
+            "polling_interval_seconds": 60,
+            "history_db_path": str(db_file),
+        }
+    )
+    cfg.raw_path = tmp_path / "config.json"
+    cfg.save()
+
+    t0 = datetime(2026, 10, 15, 12, 0, 0)
+    app1 = SmartHomeApplication(cfg, refresh_on_init=False)
+    try:
+        dehum = VirtualDehumidifier(device_id="dh_bed", name="Bedroom Dehum", room="bedroom")
+        dehum.turn_on()
+        app1.registry.register(dehum)
+
+        # Initialize filter at t0 and accumulate 5 minutes (300s) of ON runtime
+        app1.reset_filter_life("dh_bed", now_ts=t0.timestamp())
+        app1.evaluate_cycle(current_dt=t0 + timedelta(minutes=5))
+
+        status1 = app1.get_filter_status("dh_bed", now_ts=(t0 + timedelta(days=60)).timestamp())
+        assert status1["runtime_hours"] == 0.1
+        assert status1["days_elapsed"] == 60.0
+        assert status1["limiting_factor"] == "calendar"
+        assert status1["remaining_percent"] == 50.0
+        assert status1["status"] == "good"
+
+        # Simulate heavy usage (850h in 60 days) -> usage pace dominates and hits due_soon
+        app1.reset_filter_life(
+            "dh_bed",
+            now_ts=(t0 + timedelta(days=60)).timestamp(),
+            installed_ts=t0.timestamp(),
+            runtime_hours=850.0,
+        )
+        status2 = app1.get_filter_status("dh_bed", now_ts=(t0 + timedelta(days=60)).timestamp())
+        assert status2["limiting_factor"] == "usage"
+        assert status2["remaining_percent"] == 15.0
+        assert status2["status"] == "due_soon"
+    finally:
+        app1.stop()
+
+    # Verify filter state persists across application restart
+    app2 = SmartHomeApplication(cfg, refresh_on_init=False)
+    try:
+        restored = app2.get_filter_status("dh_bed", now_ts=(t0 + timedelta(days=60)).timestamp())
+        assert restored["runtime_hours"] == 850.0
+        assert restored["status"] == "due_soon"
+    finally:
+        app2.stop()

@@ -999,6 +999,84 @@ input[type="range"]:disabled {
     color: var(--text-muted);
 }
 
+/* HEPA Filter Life Widget */
+.filter-row {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 0.45rem;
+}
+
+.filter-head {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 0.5rem;
+    flex-wrap: wrap;
+}
+
+.filter-title-wrap {
+    display: inline-flex;
+    align-items: baseline;
+    gap: 0.45rem;
+    flex-wrap: wrap;
+    font-variant-numeric: tabular-nums;
+}
+
+.filter-pct {
+    font-size: 0.8125rem;
+    font-weight: 600;
+}
+
+.filter-pct.filter-good { color: var(--success); }
+.filter-pct.filter-warn { color: var(--warning); }
+.filter-pct.filter-danger { color: var(--danger); }
+
+.filter-eta {
+    font-size: 0.72rem;
+    color: var(--text-muted);
+}
+
+.filter-actions {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.35rem;
+    flex-wrap: wrap;
+}
+
+.filter-confirm-prompt {
+    font-size: 0.72rem;
+    font-weight: 500;
+    color: var(--danger);
+}
+
+.filter-bar-track {
+    width: 100%;
+    height: 4px;
+    background: var(--border);
+    border-radius: 2px;
+    overflow: hidden;
+}
+
+.filter-bar-fill {
+    height: 100%;
+    border-radius: 2px;
+    transition: width 0.2s ease;
+}
+
+.filter-bar-fill.filter-good { background: var(--success); }
+.filter-bar-fill.filter-warn { background: var(--warning); }
+.filter-bar-fill.filter-danger { background: var(--danger); }
+
+.filter-meta {
+    display: flex;
+    align-items: center;
+    gap: 0.4rem;
+    flex-wrap: wrap;
+    font-size: 0.72rem;
+    color: var(--text-muted);
+    font-variant-numeric: tabular-nums;
+}
+
 /* Logs Card */
 .logs-card {
     background: var(--surface);

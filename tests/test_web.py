@@ -103,6 +103,11 @@ def test_web_server_endpoints(tmp_path: Path):
             assert "rooms" in data
             assert "bedroom" in data["rooms"]
             assert "living_room" in data["rooms"]
+            bedroom_dehum = next(
+                d for d in data["rooms"]["bedroom"] if d["category"] == "dehumidifier"
+            )
+            assert bedroom_dehum["filter_life"] is not None
+            assert bedroom_dehum["filter_life"]["remaining_percent"] == 100.0
             assert "psychrometrics" in data
             assert "bedroom" in data["psychrometrics"]
             assert "living_room" in data["psychrometrics"]
@@ -147,6 +152,34 @@ def test_web_server_endpoints(tmp_path: Path):
         )
         with urllib.request.urlopen(req) as resp:
             assert resp.status == 200
+        assert app.is_device_overridden("test_dh")[0] is False
+
+        # Protected reset_filter: must reject without confirm=True, succeed with confirm=True
+        unconfirmed = json.dumps({"action": "reset_filter"}).encode("utf-8")
+        req = urllib.request.Request(
+            f"{base_url}/api/devices/test_dh/command",
+            data=unconfirmed,
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        try:
+            urllib.request.urlopen(req)
+            raise AssertionError("Expected HTTPError 400 for unconfirmed reset_filter")
+        except urllib.error.HTTPError as err:
+            assert err.code == 400
+
+        confirmed = json.dumps({"action": "reset_filter", "confirm": True}).encode("utf-8")
+        req = urllib.request.Request(
+            f"{base_url}/api/devices/test_dh/command",
+            data=confirmed,
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with urllib.request.urlopen(req) as resp:
+            assert resp.status == 200
+            reset_resp = json.loads(resp.read().decode("utf-8"))
+            assert reset_resp["success"] is True
+        # Resetting filter must NOT trigger a manual override hold
         assert app.is_device_overridden("test_dh")[0] is False
 
         # 5. Test PUT /api/config

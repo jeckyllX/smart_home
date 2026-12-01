@@ -40,6 +40,9 @@ from smarthome.storage.history import TelemetryStore
 
 logger = logging.getLogger("SmartHomeApp")
 
+FILTER_RATED_RUNTIME_HOURS = 1000.0
+FILTER_MAX_DAYS = 120.0
+
 EDITABLE_CONFIG_KEYS = frozenset(
     {
         "condensation",
@@ -74,6 +77,7 @@ class SmartHomeApplication:
         self._web_server: SmartHomeWebServer | None = None
         self._manual_overrides: dict[str, float] = {}
         self._last_power_change: dict[str, float] = {}
+        self._filter_state: dict[str, dict[str, float]] = {}
 
         if history_store is not None:
             self.history_store = history_store
@@ -111,6 +115,15 @@ class SmartHomeApplication:
                 dev_id = key[len("power_change:") :]
                 if isinstance(val, (int, float)):
                     self._last_power_change[dev_id] = float(val)
+
+            for key, val in self.history_store.get_state_by_prefix("filter_life:").items():
+                dev_id = key[len("filter_life:") :]
+                if isinstance(val, dict) and "installed_ts" in val:
+                    self._filter_state[dev_id] = {
+                        "installed_ts": float(val.get("installed_ts", now)),
+                        "runtime_seconds": max(0.0, float(val.get("runtime_seconds", 0.0))),
+                        "last_sample_ts": float(val.get("last_sample_ts", now)),
+                    }
         except Exception as e:
             logger.warning("Failed to restore runtime state: %s", e)
 
@@ -190,6 +203,104 @@ class SmartHomeApplication:
                     auto._last_power_change[device_id] = ts_val
             if not self._closed:
                 self.history_store.set_state(f"power_change:{device_id}", ts_val)
+
+    def reset_filter_life(
+        self,
+        device_id: str,
+        now_ts: float | None = None,
+        installed_ts: float | None = None,
+        runtime_hours: float = 0.0,
+    ) -> dict[str, Any]:
+        """Reset HEPA filter installation timestamp and accumulated runtime hours."""
+        now = now_ts if now_ts is not None else time.time()
+        inst = installed_ts if installed_ts is not None else now
+        entry = {
+            "installed_ts": float(inst),
+            "runtime_seconds": max(0.0, float(runtime_hours) * 3600.0),
+            "last_sample_ts": float(now),
+        }
+        with self._lock:
+            self._filter_state[device_id] = entry
+            if not self._closed:
+                self.history_store.set_state(f"filter_life:{device_id}", entry)
+        return self.get_filter_status(device_id, now_ts=now)
+
+    def get_filter_status(self, device_id: str, now_ts: float | None = None) -> dict[str, Any]:
+        """Compute HEPA filter remaining life combining calendar guideline and actual runtime."""
+        now = now_ts if now_ts is not None else time.time()
+        with self._lock:
+            entry = self._filter_state.get(device_id)
+            if entry is None:
+                entry = {
+                    "installed_ts": float(now),
+                    "runtime_seconds": 0.0,
+                    "last_sample_ts": float(now),
+                }
+                self._filter_state[device_id] = entry
+                if not self._closed:
+                    self.history_store.set_state(f"filter_life:{device_id}", entry)
+
+            installed_ts = float(entry["installed_ts"])
+            runtime_hours = max(0.0, float(entry["runtime_seconds"]) / 3600.0)
+
+        days_elapsed = max(0.0, (now - installed_ts) / 86400.0)
+        runtime_pct_used = min(100.0, (runtime_hours / FILTER_RATED_RUNTIME_HOURS) * 100.0)
+        calendar_pct_used = min(100.0, (days_elapsed / FILTER_MAX_DAYS) * 100.0)
+        used_pct = max(runtime_pct_used, calendar_pct_used)
+        remaining_pct = round(max(0.0, 100.0 - used_pct), 1)
+        limiting_factor = "usage" if runtime_pct_used >= calendar_pct_used else "calendar"
+
+        cal_days_left = max(0.0, FILTER_MAX_DAYS - days_elapsed)
+        if days_elapsed >= 1.0 and runtime_hours > 0.0:
+            avg_hours_per_day = runtime_hours / days_elapsed
+            usage_days_left = max(
+                0.0, (FILTER_RATED_RUNTIME_HOURS - runtime_hours) / avg_hours_per_day
+            )
+            est_days_left = round(min(cal_days_left, usage_days_left), 1)
+        else:
+            est_days_left = round(cal_days_left, 1)
+
+        if remaining_pct <= 0.0:
+            status = "replace"
+        elif remaining_pct <= 25.0:
+            status = "due_soon"
+        else:
+            status = "good"
+
+        return {
+            "installed_ts": installed_ts,
+            "days_elapsed": round(days_elapsed, 1),
+            "max_days": int(FILTER_MAX_DAYS),
+            "runtime_hours": round(runtime_hours, 1),
+            "rated_runtime_hours": int(FILTER_RATED_RUNTIME_HOURS),
+            "remaining_percent": remaining_pct,
+            "estimated_days_left": est_days_left,
+            "limiting_factor": limiting_factor,
+            "status": status,
+        }
+
+    def _update_filter_runtime(self, devices: list[Any], now_ts: float) -> None:
+        """Accumulate fan-on runtime for dehumidifier devices while clamping downtime gaps."""
+        max_step = max(300.0, float(self.config.polling_interval_seconds) * 5.0)
+        for dev in devices:
+            if not dev.has_trait(HumidityControlTrait):
+                continue
+            on_off = dev.get_trait(OnOffTrait)
+            entry = self._filter_state.get(dev.id)
+            if entry is None:
+                entry = {
+                    "installed_ts": float(now_ts),
+                    "runtime_seconds": 0.0,
+                    "last_sample_ts": float(now_ts),
+                }
+            else:
+                dt = max(0.0, min(now_ts - float(entry["last_sample_ts"]), max_step))
+                if dev.is_online and on_off is not None and on_off.is_on:
+                    entry["runtime_seconds"] = float(entry["runtime_seconds"]) + dt
+                entry["last_sample_ts"] = float(now_ts)
+            self._filter_state[dev.id] = entry
+            if not self._closed:
+                self.history_store.set_state(f"filter_life:{dev.id}", entry)
 
     def _setup_automations(self) -> None:
         with self._lock:
@@ -328,6 +439,7 @@ class SmartHomeApplication:
             with self._lock:
                 self.last_evaluation_logs = list(results)
                 self.last_evaluation_time = now_ts
+                self._update_filter_runtime(devices, now_ts)
 
                 if cond_auto:
                     rooms_to_record = [
@@ -500,6 +612,20 @@ class SmartHomeApplication:
             dev.refresh()
             return True, f"Refreshed '{dev.name}'"
 
+        elif action == "reset_filter":
+            if not kwargs.get("confirm", False):
+                return False, "Filter reset requires confirmation."
+            days_ago = max(0.0, float(kwargs.get("days_ago", 0.0)))
+            runtime_hours = max(0.0, float(kwargs.get("runtime_hours", 0.0)))
+            now_ts = time.time()
+            self.reset_filter_life(
+                device_id,
+                now_ts=now_ts,
+                installed_ts=now_ts - (days_ago * 86400.0),
+                runtime_hours=runtime_hours,
+            )
+            return True, f"Filter life reset on '{dev.name}'"
+
         return False, f"Unknown action '{action}'"
 
     def get_dashboard_state(self) -> dict[str, Any]:
@@ -559,6 +685,7 @@ class SmartHomeApplication:
                     "forecast_lookahead_hours": lookahead_h if t_forecast else None,
                     "is_overridden": is_overridden,
                     "override_remaining_seconds": override_rem,
+                    "filter_life": self.get_filter_status(dev.id, now_ts) if h_ctrl else None,
                 }
                 devices_by_room[room].append(dev_summary)
 
