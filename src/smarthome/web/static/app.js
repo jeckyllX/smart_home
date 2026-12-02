@@ -817,8 +817,13 @@ function renderDeviceCard(dev, roomClimateSensorCount = 1) {
     const isOn = dev.is_on;
     const isHeld = dev.is_overridden;
     const holdMins = dev.override_remaining_seconds ? Math.max(1, Math.ceil(dev.override_remaining_seconds / 60)) : 0;
+    const minRh = dev.humidity_range ? dev.humidity_range[0] : 35;
+    const maxRh = dev.humidity_range ? dev.humidity_range[1] : 70;
+    const stepRh = dev.humidity_step ?? 5;
     const targetRh = dev.target_humidity_percent ?? 55;
     const sliderDisabled = isSleep ? "disabled" : "";
+    const decDisabled = (isSleep || targetRh <= minRh) ? "disabled" : "";
+    const incDisabled = (isSleep || targetRh >= maxRh) ? "disabled" : "";
 
     let flagsHtml = "";
     if (dev.is_tank_full) {
@@ -909,7 +914,9 @@ function renderDeviceCard(dev, roomClimateSensorCount = 1) {
                 <div class="control-row control-row-slider">
                     <span class="control-label">Target RH</span>
                     <div class="range-slider">
-                        <input type="range" data-device-id="${safeDevId}" data-action="set_target" min="${dev.humidity_range ? dev.humidity_range[0] : 35}" max="${dev.humidity_range ? dev.humidity_range[1] : 70}" step="${dev.humidity_step ?? 5}" value="${targetRh}" ${sliderDisabled}>
+                        <button type="button" class="btn-secondary btn-sm step-btn" data-device-id="${safeDevId}" data-action="step_target" data-delta="-${stepRh}" ${decDisabled} aria-label="Decrease target humidity by ${stepRh}%">&minus;</button>
+                        <input type="range" data-device-id="${safeDevId}" data-action="set_target" min="${minRh}" max="${maxRh}" step="${stepRh}" value="${targetRh}" ${sliderDisabled}>
+                        <button type="button" class="btn-secondary btn-sm step-btn" data-device-id="${safeDevId}" data-action="step_target" data-delta="${stepRh}" ${incDisabled} aria-label="Increase target humidity by ${stepRh}%">+</button>
                         <span class="slider-value">${targetRh}%</span>
                         ${isSleep ? `<span class="locked-note">(locked in sleep)</span>` : ""}
                     </div>
@@ -1324,6 +1331,19 @@ function initDashboard() {
             if (pendingFilterResetTimer) clearTimeout(pendingFilterResetTimer);
             pendingFilterResetTimer = null;
             sendCommand(devId, "reset_filter", { confirm: true }, btn);
+            return;
+        }
+        if (action === "step_target") {
+            const delta = parseInt(btn.dataset.delta || "0", 10);
+            const allDevs = currentState && currentState.rooms ? Object.values(currentState.rooms).flat() : [];
+            const devObj = allDevs.find(d => d.id === devId);
+            if (!devObj || !delta) return;
+            const range = devObj.humidity_range || [35, 70];
+            const cur = devObj.target_humidity_percent ?? 55;
+            const next = Math.max(range[0], Math.min(range[1], cur + delta));
+            if (next !== cur) {
+                sendCommand(devId, "set_target", { humidity: next }, btn);
+            }
             return;
         }
 
