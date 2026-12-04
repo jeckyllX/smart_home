@@ -40,6 +40,8 @@ let isHoveringChart = false;
 let isDraggingControl = false;
 let pendingFilterResetDevId = null;
 let pendingFilterResetTimer = null;
+let pendingPowerToggle = null;
+let pendingPowerToggleTimer = null;
 
 window.__roomCharts = window.__roomCharts || {};
 
@@ -199,7 +201,7 @@ async function fetchState(opts = {}) {
         updateConnectionBadge(true, currentState.last_evaluation_time, pollSec);
         renderAlerts(currentState.alerts || []);
         renderOutdoorStrip(currentState);
-        if (!(background && (isHoveringChart || isDraggingControl || pendingFilterResetDevId !== null))) {
+        if (!(background && (isHoveringChart || isDraggingControl || pendingFilterResetDevId !== null || pendingPowerToggle !== null))) {
             renderRooms(currentState);
         }
         renderLogs(currentState);
@@ -881,6 +883,9 @@ function renderDeviceCard(dev, roomClimateSensorCount = 1) {
         `;
     }
 
+    const isConfirmingPower = pendingPowerToggle && pendingPowerToggle.devId === dev.id;
+    const targetPowerAction = isOn ? "turn_off" : "turn_on";
+
     return `
         <div class="dehum-panel">
             <div class="dehum-header">
@@ -898,10 +903,18 @@ function renderDeviceCard(dev, roomClimateSensorCount = 1) {
             <div class="control-group">
                 <div class="control-row">
                     <span class="control-label">Power</span>
-                    <button type="button" class="btn-sm power-toggle ${isOn ? "btn-primary" : "btn-secondary"}" data-device-id="${safeDevId}" data-action="${isOn ? "turn_off" : "turn_on"}">
-                        <span class="status-dot ${isOn ? "dot-success" : "dot-muted"}" style="${isOn ? "background: currentColor;" : ""}"></span>
-                        ${isOn ? "Running" : "Standby"}
-                    </button>
+                    ${isConfirmingPower ? `
+                        <div class="power-confirm-actions">
+                            <span class="power-confirm-prompt">${isOn ? "Turn OFF?" : "Turn ON?"}</span>
+                            <button type="button" class="btn-sm ${isOn ? "btn-danger" : "btn-primary"}" data-device-id="${safeDevId}" data-action="confirm_power_toggle" data-target-action="${targetPowerAction}">Confirm</button>
+                            <button type="button" class="btn-secondary btn-sm" data-device-id="${safeDevId}" data-action="cancel_power_toggle">Cancel</button>
+                        </div>
+                    ` : `
+                        <button type="button" class="btn-sm power-toggle ${isOn ? "btn-primary" : "btn-secondary"}" data-device-id="${safeDevId}" data-action="prompt_power_toggle" data-target-action="${targetPowerAction}">
+                            <span class="status-dot ${isOn ? "dot-success" : "dot-muted"}" style="${isOn ? "background: currentColor;" : ""}"></span>
+                            ${isOn ? "Running" : "Standby"}
+                        </button>
+                    `}
                 </div>
                 <div class="control-row control-row-mode">
                     <span class="control-label">Mode</span>
@@ -1307,6 +1320,35 @@ function initDashboard() {
         if (!btn || btn.disabled) return;
         const devId = btn.dataset.deviceId;
         const action = btn.dataset.action;
+
+        if (action === "prompt_power_toggle") {
+            pendingPowerToggle = { devId, action: btn.dataset.targetAction };
+            if (pendingPowerToggleTimer) clearTimeout(pendingPowerToggleTimer);
+            pendingPowerToggleTimer = setTimeout(() => {
+                pendingPowerToggle = null;
+                pendingPowerToggleTimer = null;
+                if (currentState) renderRooms(currentState);
+            }, 8000);
+            if (currentState) renderRooms(currentState);
+            return;
+        }
+        if (action === "cancel_power_toggle") {
+            pendingPowerToggle = null;
+            if (pendingPowerToggleTimer) clearTimeout(pendingPowerToggleTimer);
+            pendingPowerToggleTimer = null;
+            if (currentState) renderRooms(currentState);
+            return;
+        }
+        if (action === "confirm_power_toggle") {
+            const targetAction = btn.dataset.targetAction;
+            pendingPowerToggle = null;
+            if (pendingPowerToggleTimer) clearTimeout(pendingPowerToggleTimer);
+            pendingPowerToggleTimer = null;
+            if (targetAction) {
+                sendCommand(devId, targetAction, {}, btn);
+            }
+            return;
+        }
 
         if (action === "prompt_reset_filter") {
             pendingFilterResetDevId = devId;

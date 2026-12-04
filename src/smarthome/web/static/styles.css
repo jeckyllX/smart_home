@@ -939,6 +939,19 @@ button:disabled {
     padding: 0.3rem 0.75rem;
 }
 
+.power-confirm-actions {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.35rem;
+    flex-wrap: wrap;
+}
+
+.power-confirm-prompt {
+    font-size: 0.72rem;
+    font-weight: 500;
+    color: var(--text-secondary);
+}
+
 .range-slider {
     display: flex;
     align-items: center;
@@ -1553,6 +1566,7 @@ select:focus {
     }
 
     .power-toggle,
+    .power-confirm-actions button,
     .step-btn,
     .control-row-hold .seg-btn {
         min-height: 36px;
