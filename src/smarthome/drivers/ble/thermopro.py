@@ -168,14 +168,17 @@ class ThermoProScannerHub:
 
     def __init__(
         self,
-        scan_timeout_seconds: float = 12.0,
-        cache_ttl_seconds: float = 30.0,
-        stale_ttl_seconds: float = 900.0,
+        scan_timeout_seconds: float = 8.0,
+        cache_ttl_seconds: float = 180.0,
+        excluded_cache_ttl_seconds: float = 600.0,
+        stale_ttl_seconds: float = 1800.0,
         scan_backend: Callable[[float, set[str]], dict[str, ThermoProReading]] | None = None,
     ):
         self.scan_timeout_seconds = scan_timeout_seconds
         self.cache_ttl_seconds = cache_ttl_seconds
+        self.excluded_cache_ttl_seconds = excluded_cache_ttl_seconds
         self.stale_ttl_seconds = stale_ttl_seconds
+        self._low_power_mode = False
         self._scan_backend = scan_backend or default_ble_scanner
 
         self._lock = threading.Lock()
@@ -185,6 +188,18 @@ class ThermoProScannerHub:
         self._reading_timestamps: dict[str, float] = {}
         self._last_scan_time: float = 0.0
 
+    def set_low_power_mode(self, enabled: bool) -> None:
+        """Switch between normal cache TTL and slower exclusion-window cache TTL."""
+        with self._lock:
+            self._low_power_mode = bool(enabled)
+
+    @property
+    def effective_cache_ttl_seconds(self) -> float:
+        with self._lock:
+            return (
+                self.excluded_cache_ttl_seconds if self._low_power_mode else self.cache_ttl_seconds
+            )
+
     def register_mac(self, mac: str) -> None:
         with self._lock:
             self._registered_macs.add(normalize_mac(mac))
@@ -193,9 +208,10 @@ class ThermoProScannerHub:
         norm_mac = normalize_mac(mac)
         now = time.time()
         with self._lock:
-            cache_valid = (
-                self._last_scan_time > 0.0 and (now - self._last_scan_time) < self.cache_ttl_seconds
+            ttl = (
+                self.excluded_cache_ttl_seconds if self._low_power_mode else self.cache_ttl_seconds
             )
+            cache_valid = self._last_scan_time > 0.0 and (now - self._last_scan_time) < ttl
             if cache_valid:
                 return self._cache.get(norm_mac)
 
@@ -203,10 +219,12 @@ class ThermoProScannerHub:
         with self._scan_lock:
             now = time.time()
             with self._lock:
-                cache_valid = (
-                    self._last_scan_time > 0.0
-                    and (now - self._last_scan_time) < self.cache_ttl_seconds
+                ttl = (
+                    self.excluded_cache_ttl_seconds
+                    if self._low_power_mode
+                    else self.cache_ttl_seconds
                 )
+                cache_valid = self._last_scan_time > 0.0 and (now - self._last_scan_time) < ttl
                 if cache_valid:
                     return self._cache.get(norm_mac)
             self.scan_all()
@@ -256,7 +274,7 @@ class ThermoProBleDevice(ClimateSensorDevice, BatteryLevelTrait):
         model: str = "TP35x",
         scanner_hub: ThermoProScannerHub | None = None,
         event_bus: EventBus | None = None,
-        stale_ttl_seconds: float = 900.0,
+        stale_ttl_seconds: float = 1800.0,
     ):
         super().__init__(
             device_id=device_id,

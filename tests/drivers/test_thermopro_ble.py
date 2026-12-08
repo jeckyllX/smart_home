@@ -177,6 +177,48 @@ def test_scanner_hub_caching_and_coordination():
     assert scan_count == 2
 
 
+def test_scanner_hub_low_power_mode_extends_cache_ttl():
+    import time
+
+    scan_count = 0
+
+    def mock_backend(timeout: float, targets: set[str]) -> dict[str, ThermoProReading]:
+        nonlocal scan_count
+        scan_count += 1
+        return {
+            "A4:C1:38:12:34:56": ThermoProReading(
+                temperature_celsius=20.0,
+                humidity_percent=55.0,
+                battery_percent=100,
+                model="TP350",
+            )
+        }
+
+    hub = ThermoProScannerHub(
+        scan_timeout_seconds=5.0,
+        cache_ttl_seconds=180.0,
+        excluded_cache_ttl_seconds=600.0,
+        scan_backend=mock_backend,
+    )
+    hub.register_mac("A4:C1:38:12:34:56")
+
+    assert hub.get_reading("A4:C1:38:12:34:56") is not None
+    assert scan_count == 1
+
+    # Simulate 240s elapsed (> 180s normal TTL, < 600s excluded TTL)
+    hub._last_scan_time = time.time() - 240.0
+    hub.set_low_power_mode(True)
+    assert hub.effective_cache_ttl_seconds == 600.0
+    assert hub.get_reading("A4:C1:38:12:34:56") is not None
+    assert scan_count == 1  # Still cached under low-power exclusion TTL
+
+    # Switching back to normal mode (180s TTL) triggers rescan
+    hub.set_low_power_mode(False)
+    assert hub.effective_cache_ttl_seconds == 180.0
+    assert hub.get_reading("A4:C1:38:12:34:56") is not None
+    assert scan_count == 2
+
+
 def test_scanner_hub_offline_sensor_does_not_rescan_within_ttl():
     scan_count = 0
 

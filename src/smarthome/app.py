@@ -33,7 +33,7 @@ from smarthome.core.traits import (
     TemperatureForecastTrait,
     TemperatureSensorTrait,
 )
-from smarthome.drivers.ble.thermopro import ThermoProDriver
+from smarthome.drivers.ble.thermopro import ThermoProBleDevice, ThermoProDriver
 from smarthome.drivers.tuya.meaco_arete import TuyaDriver
 from smarthome.drivers.weather.open_meteo import OpenMeteoDriver, OpenMeteoWeatherDevice
 from smarthome.storage.history import TelemetryStore
@@ -381,6 +381,24 @@ class SmartHomeApplication:
                 devices = list(self.registry.all_devices())
                 automations = list(self.automations)
 
+            cycle_dt = current_dt or datetime.now()
+            now_ts = cycle_dt.timestamp()
+
+            schedule_auto = next(
+                (a for a in automations if isinstance(a, QuietScheduleAutomation)), None
+            )
+            # Slow down BLE scans when all dehumidifier rooms are inside an exclusion window
+            dehum_rooms = {d.room for d in devices if d.has_trait(HumidityControlTrait)}
+            ble_low_power = bool(
+                schedule_auto is not None
+                and schedule_auto.enabled
+                and dehum_rooms
+                and all(schedule_auto.is_room_excluded(r, cycle_dt)[0] for r in dehum_rooms)
+            )
+            for dev in devices:
+                if isinstance(dev, ThermoProBleDevice):
+                    dev.scanner_hub.set_low_power_mode(ble_low_power)
+
             # 1. Refresh devices outside the global lock so Web UI requests never stall
             for dev in devices:
                 try:
@@ -388,16 +406,10 @@ class SmartHomeApplication:
                 except Exception as e:
                     logger.warning("Error refreshing device %s: %s", dev.name, e)
 
-            cycle_dt = current_dt or datetime.now()
-            now_ts = cycle_dt.timestamp()
-
             # 2. Order condensation vs. schedule dynamically using a single shared timestamp.
             # When entering sleep mode, run CondensationPreventionAutomation first so DP 2
             # updates while the unit is still unlocked in manual mode. When exiting sleep
             # (e.g. to manual), run QuietScheduleAutomation first so DP 2 unlocks immediately.
-            schedule_auto = next(
-                (a for a in automations if isinstance(a, QuietScheduleAutomation)), None
-            )
             cond_auto = next(
                 (a for a in automations if isinstance(a, CondensationPreventionAutomation)), None
             )
