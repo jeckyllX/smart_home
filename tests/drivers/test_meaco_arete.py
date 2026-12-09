@@ -104,3 +104,30 @@ def test_set_mode_exiting_sleep_and_events_outside_lock():
 
     assert received == ["exit_sleep_wake", "set_mode"]
     assert dev.current_mode == "manual"
+
+
+def test_turn_on_exits_sleep_before_power_on():
+    from unittest.mock import MagicMock, patch
+
+    from smarthome.core.events import CommandDispatchedEvent, EventBus
+
+    dev = MeacoAreteTuyaDevice(
+        device_id="dev_1",
+        name="Test Unit",
+        ip="192.0.2.1",
+        local_key="1234567890123456",
+    )
+    dev._cached_dps = {"1": False, "4": "sleep"}
+    dev._client.set_value = MagicMock(return_value={"Payload": "ok"})
+
+    received: list[str] = []
+    bus = EventBus()
+    bus.subscribe(CommandDispatchedEvent, lambda ev: received.append(ev.command))
+    dev.event_bus = bus
+
+    with patch("time.sleep"):
+        assert dev.turn_on() is True
+
+    assert received == ["exit_sleep_wake", "set_mode", "turn_on"]
+    assert dev.current_mode == "manual"
+    assert dev.is_on is True

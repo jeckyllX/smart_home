@@ -196,6 +196,16 @@ class MeacoAreteTuyaDevice(DehumidifierDevice):
             return bool(self._cached_dps.get(self.DP_POWER, False))
 
     def turn_on(self) -> bool:
+        # Meaco Arete Two firmware can fail to start the compressor when powered ON
+        # directly while DP 4 is already 'sleep'. Exit sleep to 'manual' first.
+        if self.current_mode == "sleep":
+            if not self.set_mode("manual"):
+                logger.warning(
+                    "Device '%s' failed to exit sleep before turn_on; attempting power ON.",
+                    self.name,
+                )
+            else:
+                time.sleep(0.5)
         return self._send_command(self.DP_POWER, True, "turn_on")
 
     def turn_off(self) -> bool:
