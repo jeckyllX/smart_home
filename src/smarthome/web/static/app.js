@@ -937,6 +937,7 @@ function renderDeviceCard(dev, roomClimateSensorCount = 1) {
                 <div class="control-row control-row-hold">
                     <span class="control-label">Manual hold</span>
                     <div class="segmented-control">
+                        <button type="button" class="seg-btn" data-device-id="${safeDevId}" data-action="set_override" data-minutes="30">30m</button>
                         <button type="button" class="seg-btn" data-device-id="${safeDevId}" data-action="set_override" data-minutes="60">1h</button>
                         <button type="button" class="seg-btn" data-device-id="${safeDevId}" data-action="set_override" data-minutes="120">2h</button>
                         <button type="button" class="seg-btn" data-device-id="${safeDevId}" data-action="set_override" data-minutes="240">4h</button>
